@@ -133,5 +133,28 @@ def main(argv: list[str]) -> int:
   return 0
 
 
+LOG_PATH = Path.home() / '.dsh' / 'ledger-collect.log'
+
+
+def _log_failure(message: str) -> None:
+  """计划任务里失败时没有任何输出，写一行到固定位置方便事后查。
+
+  2026-11-30 起因：DSH-Ledger-Collect 上次结果码 1，但计划任务不保存 stdout，
+  完全看不出是哪一步挂的（手动跑又两次都成功）。这里只加「失败留痕」，
+  不改任何业务逻辑——日志写不了也不能影响主流程。
+  """
+  try:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LOG_PATH.open('a', encoding='utf-8') as fh:
+      fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}\n")
+  except Exception:
+    pass
+
+
 if __name__ == '__main__':
-  raise SystemExit(main(sys.argv[1:]))
+  try:
+    raise SystemExit(main(sys.argv[1:]))
+  except SystemExit as exc:
+    if exc.code not in (0, None):
+      _log_failure(str(exc.code))
+    raise
