@@ -29,6 +29,27 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+# 2026-11-25：路线库匹配统一到 tier.py（原来这里有一张 2 条的 PLUGIN_ALIASES，
+# 和 onboard.py 的 24 条各写各的，不同步）。判据：同一个概念只许有一个定义处。
+# 被 importlib.spec_from_file_location 加载时（测试）sys.path 没有本目录 → 手动补。
+_LAB_DIR = Path(__file__).resolve().parent
+if str(_LAB_DIR) not in sys.path:
+    sys.path.insert(0, str(_LAB_DIR))
+from tier import plugin_in_route_lib  # noqa: E402
+
+def _models_root():
+    """2026-12-02 models 迁到 U 盘：优先 extra_model_paths.yaml 的 base_path，回退本地 ComfyUI/models。"""
+    cfg = ROOT / "ComfyUI" / "extra_model_paths.yaml"
+    if cfg.exists():
+        for line in cfg.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"\s*base_path:\s*(.+?)\s*$", line)
+            if m:
+                p = Path(m.group(1).strip("\"'"))
+                if p.is_dir():
+                    return p
+    return ROOT / "ComfyUI" / "models"
+
+
 ROOT = Path(r'D:\work')
 SKILL = ROOT / 'dsh-workflow-skill' / 'skills' / 'workflow' / 'SKILL.md'
 LAB_PY = ROOT / 'tools' / 'lab' / 'lab.py'
@@ -58,6 +79,8 @@ RE_NBUNDLE = re.compile(r'(\d+)\s*(?:个)?\s*(?:bundle|插件)')
 RE_NRULE = re.compile(r'(\d+)\s*条主规则')
 # 路径：遇到反引号 / 星号 / 全角或半角冒号 / 引号就停（那些不是路径字符，是 markdown 或句子标点）
 RE_PATH = re.compile(r'([A-Za-z]:\\[^\s，。、；：:*`"\'()\[\]<>|]{3,})')
+# 2026-11-29 加：文档里引用的 mem_xxx 必须真实存在（记忆可删，引用不会跟着删）
+RE_MEM_REF = re.compile(r'mem_[a-z0-9_]{6,}')
 
 
 # 2026-11-19 加：读不到的文件要记下来。
@@ -203,19 +226,33 @@ def check_paths() -> list[dict]:
 def check_counts() -> list[dict]:
     bad = []
     nsub = len(lab_subcommands())
-    nrule = 0
+    nrule = None
     try:
         # §0.1 表的行就是规则条数：`| 21 | 标题 | 过期条件 |`
         skill = read(ROOT / 'dsh-workflow-skill' / 'skills' / 'workflow' / 'SKILL.md')
         nrule = len(re.findall(r'^\|\s*(\d+)\s*\|', skill, re.M))
-    except Exception:
-        pass
-    nbundle = 0
+    except Exception as e:
+        # 2026-11-30：失败不能当成「0 条、不检查」——那样这一项会静默失效，
+        # 而报告里仍然写「全绿」。记一条，让「没查」和「查过没问题」分开。
+        bad.append({
+            'kind': '检查本身失败',
+            'soft': False,
+            'claim': '读不到 SKILL.md，规则条数这一项没查',
+            'actual': f'{type(e).__name__}: {e}',
+            'where': 'selfcheck:check_counts',
+        })
+    nbundle = None
     try:
         pkg = json.loads(read(PROFILE_PKG))
         nbundle = len(pkg.get('dsh', {}).get('profile', {}).get('bundles', []))
-    except Exception:
-        pass
+    except Exception as e:
+        bad.append({
+            'kind': '检查本身失败',
+            'soft': False,
+            'claim': '读不到 profile 的 package.json，bundle 计数这一项没查',
+            'actual': f'{type(e).__name__}: {e}',
+            'where': 'selfcheck:check_counts',
+        })
 
     for doc in DOCS:
         text = read(doc)
@@ -237,7 +274,7 @@ def check_counts() -> list[dict]:
             for m2 in RE_NBUNDLE.finditer(line):
                 n2 = int(m2.group(1))
                 # 只对 25-45 区间的数字做校验，避免误伤「4545 个插件」这类市场数字
-                if 25 <= n2 <= 45 and nbundle and n2 != nbundle:
+                if 25 <= n2 <= 45 and nbundle is not None and n2 != nbundle:
                     bad.append({
                         'kind': 'bundle 计数过期',
                         'soft': soft,
@@ -247,7 +284,7 @@ def check_counts() -> list[dict]:
                     })
             for m3 in RE_NRULE.finditer(line):
                 n3 = int(m3.group(1))
-                if nrule and n3 != nrule:
+                if nrule is not None and n3 != nrule:
                     bad.append({
                         'kind': '规则条数过期',
                         'soft': soft,
@@ -260,6 +297,10 @@ def check_counts() -> list[dict]:
 
 def check_cross_docs() -> list[dict]:
     bad = []
+    # 2026-11-22：知识库归并后，`00-总索引.md`（知识库根）与 `_索引.md`（ComfyUI 的 LoRA 目录）
+    # 也成了文档互引的合法目标，原来只查 4 个 base 会把它们误报成「断了」。
+    _bases = (ARCH, ROOT, ROOT / '自进化', ARCH / '路线库配套',
+              ROOT / '知识库', _models_root() / 'loras')
     for doc in DOCS:
         text = read(doc)
         if not text:
@@ -269,15 +310,13 @@ def check_cross_docs() -> list[dict]:
                 name = m.group(1)
                 if name.startswith('http'):
                     continue
-                if not (ARCH / name).exists() and not (ROOT / name).exists() \
-                        and not (ROOT / '自进化' / name).exists() \
-                        and not (ARCH / '路线库配套' / name).exists():
+                if not any((base / name).exists() for base in _bases):
                     # 只在「架构文档/xxx.md」这种明确引用时报
                     if '架构文档' in line or '自进化' in line:
                         bad.append({
                             'kind': '文档互引断了',
                             'claim': f'引用了 `{name}`',
-                            'actual': '三处目录都找不到',
+                            'actual': '候选目录里都找不到',
                             'where': f'{_doc_label(doc)}:{i}',
                         })
     return bad
@@ -332,10 +371,18 @@ def check_readme_coverage() -> list[dict]:
 
 
 def _skill_tool_section() -> str:
-    """SKILL.md 里 §5.1 全量工具清单那一段（从 `### 5.1` 到下一个 `## `）。"""
+    """SKILL.md 里 §5.1 那一段 + 拆出去的 references/lab-commands.md。
+
+    2026-11-25：§5.1 的全量子命令清单拆到 `references/lab-commands.md`
+    （SKILL.md 瘦身，73K→68K），主文件只留指针。检查不能只看主文件，
+    否则每个 lab 子命令都会被误报成「没进 §5.1」。
+    """
     text = read(SKILL)
     m = re.search(r'^### 5\.1 .*?$(.*?)(?=^## |\Z)', text, re.M | re.S)
-    return m.group(1) if m else ''
+    main = m.group(1) if m else ''
+    ref = SKILL.parent / 'references' / 'lab-commands.md'
+    extra = read(ref) if ref.exists() else ''
+    return main + '\n' + extra
 
 
 def check_capability_reverse() -> list[dict]:
@@ -354,6 +401,14 @@ def check_capability_reverse() -> list[dict]:
 
     # A. lab 子命令 → §5.1
     sec = _skill_tool_section()
+    if not sec:
+        bad.append({
+            'kind': '检查本身失败',
+            'soft': False,
+            'claim': '读不到 SKILL.md §5.1，A 段（lab 子命令 → 工具清单）没查',
+            'actual': '§5.1 标题没匹配到',
+            'where': 'selfcheck:check_capability_reverse',
+        })
     if sec:
         for name in sorted(lab_subcommands()):
             if f'`{name}`' in sec or f'lab {name}' in sec:
@@ -370,7 +425,14 @@ def check_capability_reverse() -> list[dict]:
     cap_text = read(cap_doc)
     try:
         pkg = json.loads(read(PROFILE_PKG))
-    except Exception:
+    except Exception as e:
+        bad.append({
+            'kind': '检查本身失败',
+            'soft': False,
+            'claim': '读不到 profile 的 package.json，B 段（包 → 能力清单）没查',
+            'actual': f'{type(e).__name__}: {e}',
+            'where': 'selfcheck:check_capability_reverse',
+        })
         pkg = {}
     names = set()
     dsh = pkg.get('dsh') or {}
@@ -567,12 +629,6 @@ INDIRECT_ASSETS = {
     'test_snapshot': '老式自测脚本，不是能力',
 }
 
-# 插件在路线库里的称呼可能是能力词而不是包名（dsh-workflow-skill 的产物是 SKILL.md）
-PLUGIN_ALIASES = {
-    'dsh-workflow-skill': ('SKILL.md', '规则触发'),
-    'dsh-worktree-tool': ('worktree_create', 'worktree_list'),
-}
-
 # 纯展示 / 纯装饰类：没有任何「该在什么时候用它」的场景可写进路线库。
 # 2026-11-08：**唯一来源是 `tools/lab/tier.py` 的 `NON_ROUTE_ASSETS`**，这里是运行时解析出来的
 # 影子副本（短名 -> 类型），不维护自己的名单。
@@ -615,8 +671,8 @@ def check_asset_route_coverage() -> list[dict]:
         if short in non_route:
             continue
         key = short.replace('dsh-', '').replace('-', '_')
-        aliases = PLUGIN_ALIASES.get(short, ())
-        if short in tier_text or key in tier_text or any(a in tier_text for a in aliases):
+        # 2026-11-25：形态判定（剥前缀/下划线/别名）唯一实现在 tier.plugin_route_keys
+        if plugin_in_route_lib(short, tier_text):
             continue
         bad.append({
             'kind': '自研插件没进候选路线库',
@@ -633,9 +689,15 @@ def check_asset_route_coverage() -> list[dict]:
     for stem in scripts:
         if stem in INDIRECT_ASSETS:
             continue
-        if re.search(rf'\blab\s+{re.escape(stem)}\b', tier_text):
+        # 2026-11-29 修：文件名用下划线、子命令用连字符是常态
+        # （asset_snapshot.py → `lab asset-snapshot`、memory_backup.py → `lab memory-backup`）。
+        # 原来只认 `lab asset_snapshot`，导致命令真注册了却判「不在任何路线里」，
+        # 一报就是两处（check_asset_route_coverage + 三个单测预期 1 处实际 2 处）。
+        # 判据改成：下划线位置允许 `-` 或 `_`。
+        pat = r'\blab\s+' + re.escape(stem).replace('_', '[-_]')
+        if re.search(pat, tier_text):
             continue
-        if stem in tier_text:
+        if stem in tier_text or stem.replace('_', '-') in tier_text:
             continue
         bad.append({
             'kind': 'tools 脚本没进候选路线库',
@@ -915,6 +977,20 @@ def check_deploy_sync() -> list[dict]:
     return bad
 
 
+PRE_LOG = Path(r'E:/DS公作区/.lab-calls.log')
+
+
+def _pre_log_path() -> Path:
+    """lab-calls.log 的实际路径：工作区优先，没有就回退 ~/.dsh（迁移前后都不丢）。
+
+    做成函数而不是模块级常量：测试要能 monkeypatch 它（`Path.home()` 在 import
+    时就求值了，monkeypatch 来不及）。
+    """
+    if PRE_LOG.exists():
+        return PRE_LOG
+    return Path.home() / '.dsh' / 'lab-calls.log'
+
+
 def check_pre_freshness() -> list[dict]:
     """第 16 组：`lab pre` 的验收期限有没有到期。
 
@@ -926,25 +1002,60 @@ def check_pre_freshness() -> list[dict]:
     两天「没被用」这件事，只有查调用日志才知道——这就是「记忆变流程」：
     光写一句「两天后回看」等于没写。
 
-    数据源 `~/.dsh/lab-calls.log`（JSONL，`{"at": ISO, "cmd": "pre"}`），
+    数据源 `E:/DS公作区/.lab-calls.log`（JSONL，`{"at": ISO, "cmd": "pre"}`；
+    2026-11-26 前在 `~/.dsh/lab-calls.log`，两个位置都读，迁移前后都不丢），
     由 `lab.py` 在入口处写，所以**本次 `lab pre` 自己那条也在里面** →
     必须排除最近 60 秒内的记录，否则它永远绿。
     """
-    log = Path.home() / '.dsh' / 'lab-calls.log'
+    bad = []
+    _pre_parse_failed = False
+    _pre_ts_failed = False
+    log = _pre_log_path()
     if not log.exists():
-        return []
+        # 2026-11-30 修（用户新标准：小事尽可能百分百）：
+        # 日志不存在 = 一次 `lab pre` 都没跑过 → 这组的语义就是「两天没用就该砍」，
+        # 返回空等于判它绿。
+        return [{
+            'kind': 'lab pre 从来没被用过',
+            'soft': False,
+            'claim': 'lab-calls.log 不存在',
+            'actual': f'一次 `lab pre` 都没跑过（找的是 {log}）',
+            'where': str(log),
+        }]
     now = datetime.now()
     latest = None
     saw_pre = False          # 日志里出现过 pre 记录（哪怕全在 60 秒内）
     for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
-        if '"pre"' not in line:
-            continue
+        # 2026-11-30 修：原来先做 `if '"pre"' not in line: continue` 的快速过滤，
+        # 坏行里没有 "pre" 就被直接排除了，永远进不到解析——又是一处静默漏。
+        # 日志 5528 行 / 250 KB，全量 json.loads 也就几十毫秒，不值得为它牺牲可见性。
         try:
             rec = json.loads(line)
-            if rec.get('cmd') != 'pre':
-                continue
+        except Exception as e:  # noqa: BLE001
+            if not _pre_parse_failed:
+                bad.append({
+                    'kind': '检查本身失败',
+                    'soft': False,
+                    'claim': 'lab-calls.log 里有解析不了的行，那几行没参与「pre 用没用过」的判断',
+                    'actual': f'{type(e).__name__}: {e}',
+                    'where': 'selfcheck:check_pre_freshness',
+                })
+                _pre_parse_failed = True
+            continue
+        if rec.get('cmd') != 'pre':
+            continue
+        try:
             t = datetime.fromisoformat(rec['at'])
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            if not _pre_ts_failed:
+                bad.append({
+                    'kind': '检查本身失败',
+                    'soft': False,
+                    'claim': 'lab-calls.log 里有 pre 记录但 at 读不出来，那几条没参与判断',
+                    'actual': f'{type(e).__name__}: {e}',
+                    'where': 'selfcheck:check_pre_freshness',
+                })
+                _pre_ts_failed = True
             continue
         saw_pre = True
         if (now - t).total_seconds() < 60:
@@ -959,18 +1070,18 @@ def check_pre_freshness() -> list[dict]:
         # 区分开：日志里一条 pre 都没有 = 真没用过（该报）；有但全在 60 秒内 = 刚开始用，
         # 期限还没开始计时，不该判失败。
         if saw_pre:
-            return []
-        return [{'kind': 'lab pre 从没被用过',
+            return bad
+        return bad + [{'kind': 'lab pre 从没被用过',
                  'claim': '除本次外，调用日志里没有任何 lab pre 记录',
                  'actual': '两天期限从没开始计时——它连一次都没被用',
                  'where': '~/.dsh/lab-calls.log'}]
     hours = (now - latest).total_seconds() / 3600
     if hours > 48:
-        return [{'kind': 'lab pre 超期未用',
+        return bad + [{'kind': 'lab pre 超期未用',
                  'claim': f'上次用 lab pre 是 {latest:%Y-%m-%d %H:%M}（{hours:.0f} 小时前）',
                  'actual': '超过 48 小时 → 按 2026-11-09 用户定的判据，它没通过，该砍掉',
                  'where': '~/.dsh/lab-calls.log'}]
-    return []
+    return bad
 
 
 def check_plugin_versions() -> list[dict]:
@@ -986,19 +1097,45 @@ def check_plugin_versions() -> list[dict]:
     但那句话**只是给人读的，没有任何工具去验**——这一组就是把它变成机器能验的。
     """
     bad = []
+    _cap_fail_reported = False
     try:
         import deploy as dep
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        bad.append({
+            'kind': '检查本身失败',
+            'soft': False,
+            'claim': 'import deploy 失败，自研插件版本这一整组没查',
+            'actual': f'{type(e).__name__}: {e}',
+            'where': 'selfcheck:check_plugin_versions',
+        })
         return bad
 
     for name in dep.SELF_BUILT:
-        d = ROOT / name
+        # 2026-11-30 修：name 可能是 npm 包名（带 scope，如 @un10086/dsh-env-doctor），
+        # 而磁盘上的目录是 <工作区>/dsh-env-doctor。按 ROOT/name 拼时，10 个里有 6 个带
+        # scope、pkg_p.exists() 为 False → continue，于是这一整组对它们静默空转（一直显示绿）。
+        # deploy.py:59 早有 base = name.split('/')[-1]，这里之前漏了。
+        d = ROOT / name.split('/')[-1]
         pkg_p = d / 'package.json'
         if not pkg_p.exists():
+            bad.append({
+                'kind': '检查本身失败',
+                'soft': False,
+                'claim': f'{name} 在 SELF_BUILT 里，但磁盘上没有它的目录',
+                'actual': f'找不到 {pkg_p}',
+                'where': f'{name}/package.json',
+            })
             continue
         try:
             ver = (json.loads(read(pkg_p)) or {}).get('version') or ''
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            bad.append({
+                'kind': '检查本身失败',
+                'soft': False,
+                'claim': f'读不到 {name} 的 package.json，这个插件的版本没查',
+                'actual': f'{type(e).__name__}: {e}',
+                'where': f'{name}/package.json',
+            })
             continue
         if not ver:
             continue
@@ -1038,7 +1175,16 @@ def check_plugin_versions() -> list[dict]:
         if cap_p.exists():
             try:
                 cap_text = read(cap_p) or ''
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                if not _cap_fail_reported:
+                    bad.append({
+                        'kind': '检查本身失败',
+                        'soft': False,
+                        'claim': '读不到「我的能力清单.md」，④ 版本对照没查',
+                        'actual': f'{type(e).__name__}: {e}',
+                        'where': '架构文档/我的能力清单.md',
+                    })
+                    _cap_fail_reported = True
                 cap_text = ''
             m = re.search(r'\|\s*`' + re.escape(name) + r'`\s*\|\s*\**(\d+\.\d+\.\d+)\**', cap_text)
             if m and m.group(1) != ver:
@@ -1048,6 +1194,22 @@ def check_plugin_versions() -> list[dict]:
                     'actual': f'package.json 是 {ver}',
                     'where': '架构文档/我的能力清单.md',
                     'soft': True,
+                })
+
+        # ①b README 里显式写的「版本：X.Y.Z」（2026-11-24 加）
+        #    起因：用户 m13252「这种代码改了文案没改的问题多吗？尽可能解决掉吧」。
+        #    env-doctor/README.md 写「版本：0.5.1」、package.json 已是 0.6.25，
+        #    原先的 ①②③④ 全没抓到——README 的版本行不在任何一条判据里。
+        #    只抓显式的「版本：」/「版本:」声明，避免把历史叙述（「0.3.0 起内置」）误判成漂移。
+        rd_p = d / 'README.md'
+        if rd_p.exists():
+            m_rd = re.search(r'版本[：:]\s*v?(\d+\.\d+\.\d+)', read(rd_p) or '')
+            if m_rd and m_rd.group(1) != ver:
+                bad.append({
+                    'kind': 'README 版本号与 package.json 不一致',
+                    'claim': f'`{name}/README.md` 写「版本：{m_rd.group(1)}」',
+                    'actual': f'package.json 是 {ver}',
+                    'where': f'{name}/README.md',
                 })
 
         # ② 代码比 package.json 新（弱信号，只提示）
@@ -1177,6 +1339,204 @@ def check_requirement_freshness() -> list[dict]:
     return []
 
 
+def check_instrument_consistency() -> list[dict]:
+    r"""检查器口径一致性：体检脚本的预算/报警线必须跟插件真值一致。
+
+    2026-11-28 立。起因＝第三次踩同一个坑：
+      · dsh-memory 的 CHAR_BUDGET 在 2026-11-23 从 120,000 提到 160,000
+      · dsh-env-doctor 的 LIMIT_INJECT_EST 同步改成 128,000
+      · 自进化/mem-maintain.py 的 BUDGET 仍写 120,000，报告里印「报警线 96,000」
+    11-02 已经踩过一次（那时插件 120,000、脚本 60,000），当时靠手动改。
+    这次改成自动比对：脚本读不到真值 → 报红，不许 fail-open。
+
+    2026-11-28 当天还修了本函数自己的一个 bug：原来用
+    `LIMIT_INJECT_EST\s*=\s*(\d+)` 搜全文件，贪到 **注释里** 的
+    `LIMIT_INJECT_EST = 96000`（那是 11-23 之前的旧值），于是对着一份
+    完全正确的代码报「应为 128,000」。教训：**检查器也要有人检查它**，
+    读位置错了就是假警报，跟 fail-open 一样有害。
+    现在只认 `const LIMIT_INJECT_EST = N`；注释里的旧值降级成 soft 提示。
+    """
+    bad = []
+    mem_js = ROOT / 'dsh-memory' / 'lib' / 'index.js'
+    txt = read(mem_js) or ''
+    m = re.search(r'\?\s*6000\s*:\s*(\d+)', txt)
+    if not m:
+        bad.append({
+            'kind': '口径真值读不到',
+            'claim': 'dsh-memory 的 CHAR_BUDGET',
+            'actual': '正则 `? 6000 : <num>` 没匹配到（预算可能改写了）',
+            'where': _doc_label(mem_js),
+        })
+        return bad
+    budget = int(m.group(1))
+    want_alarm = int(budget * 0.8)
+
+    # ① 体检脚本的 BUDGET（必须等于插件真值）
+    mm_py = ROOT / '自进化' / 'mem-maintain.py'
+    mtxt = read(mm_py) or ''
+    mb = re.search(r'^BUDGET\s*=\s*([\d_]+)', mtxt, re.M)
+    if not mb:
+        bad.append({'kind': '口径真值读不到', 'claim': 'mem-maintain.py 的 BUDGET',
+                    'actual': '正则 `^BUDGET = <num>` 没匹配到', 'where': _doc_label(mm_py)})
+    else:
+        got = int(mb.group(1).replace('_', ''))
+        if got != budget:
+            bad.append({
+                'kind': '检查器口径与插件不一致',
+                'claim': f'mem-maintain.py BUDGET = {got:,}',
+                'actual': f'dsh-memory CHAR_BUDGET = {budget:,}',
+                'where': _doc_label(mm_py),
+            })
+
+    # ② env_doctor 的报警线：只认 const 那行（注释里的旧值不算真值）
+    ed = ROOT / 'dsh-env-doctor' / 'index.js'
+    etxt = read(ed) or ''
+    code = re.search(r'const\s+LIMIT_INJECT_EST\s*=\s*(\d+)', etxt)
+    if not code:
+        bad.append({'kind': '口径真值读不到', 'claim': 'env_doctor 的 LIMIT_INJECT_EST',
+                    'actual': '正则 `const LIMIT_INJECT_EST = <num>` 没匹配到',
+                    'where': _doc_label(ed)})
+    else:
+        code_val = int(code.group(1))
+        if code_val != want_alarm:
+            bad.append({
+                'kind': '检查器口径与插件不一致',
+                'claim': f'env_doctor LIMIT_INJECT_EST = {code_val:,}',
+                'actual': f'应为 80% × {budget:,} = {want_alarm:,}',
+                'where': _doc_label(ed),
+            })
+
+    # ③ 注释里提到旧口径 → soft（历史叙述，不算漂移，但会误导人）
+    for cm in re.finditer(r'LIMIT_INJECT_EST\s*=\s*(\d+)', etxt):
+        head = etxt[max(0, cm.start() - 12):cm.start()]
+        if 'const' in head:
+            continue
+        v = int(cm.group(1))
+        if v != want_alarm:
+            line = etxt[:cm.start()].count('\n') + 1
+            bad.append({
+                'kind': '注释里的旧口径（历史叙述）',
+                'soft': True,
+                'claim': f'注释写 LIMIT_INJECT_EST = {v:,}',
+                'actual': f'当前真值 {want_alarm:,}',
+                'where': f'{_doc_label(ed)}:{line}',
+            })
+    return bad
+
+
+def check_memory_refs() -> list[dict]:
+    """文档里引用的 mem_xxx 必须存在且未废弃。
+
+    2026-11-29 加：修两处断链时发现——记忆可以被合并/废弃，但 SKILL.md 里的 id
+    引用不会跟着改，于是规则里写着「见某条记忆」，那条记忆可能已经没了或作废。
+    这类断链不会报错，只会让人顺着 id 找不到东西。
+    """
+    bad = []
+    db_path = Path.home() / '.dsh' / 'memory' / 'memories.json'
+    try:
+        db = json.loads(db_path.read_text(encoding='utf-8'))
+    except Exception as e:
+        return [{'kind': '读不到记忆库', 'claim': str(db_path),
+                 'actual': f'{type(e).__name__}: {e}', 'where': '-'}]
+    by_id = {m.get('id'): m for m in db.get('memories', [])}
+    seen: dict[str, list] = {}
+    for doc in DOCS:
+        text = read(doc)
+        if not text:
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            for m in RE_MEM_REF.finditer(line):
+                seen.setdefault(m.group(0), []).append((_doc_label(doc), i))
+    for mid, hits in sorted(seen.items()):
+        rec = by_id.get(mid)
+        fname, lineno = hits[0]
+        where = f'{fname}:{lineno}（共 {len(hits)} 处）'
+        if rec is None:
+            bad.append({'kind': '记忆引用断链（id 不存在）', 'claim': f'`{mid}`',
+                        'actual': 'memories.json 里没有这个 id', 'where': where})
+        elif rec.get('deprecated'):
+            sup = rec.get('supersededBy') or rec.get('supersedes') or '?'
+            bad.append({'kind': '记忆引用指向已废弃条', 'claim': f'`{mid}`',
+                        'actual': f'已废弃（指向 {sup}）', 'where': where})
+    return bad
+
+def check_prior_art_misses() -> list[dict]:
+    """漏报账本要对账——不常看，但不能永远不看。
+
+    背景：`lab pre` 查不到历史时会往 `自进化/prior-art-misses.jsonl` 记一笔，
+    等事后发现「其实记过」再标 `actually`。这本账是「该不该上向量检索」的
+    参考答案，没人对账它就只是堆在那儿。
+
+    为什么放 selfcheck 不放 wrap：账本**低频变化**（真漏了才涨），wrap 高频
+    跑——频率对不上（2026-11-29 quoteaudit 8.7 秒那次的同一条教训）。
+
+    输出语义（重要）：**「有 N 条未对账」本身不是漂移，是正常状态**。
+    所以未超期的条目一律 soft=True（显示成「提案/历史，不算」），
+    只有超过 WARN_DAYS 天还没标才算硬漂移。否则它就是个永远报警的假检查。
+    """
+    import json as _json
+    import datetime as _dt
+
+    WARN_DAYS = 7
+    p = ROOT / "自进化" / "prior-art-misses.jsonl"
+    if not p.exists():
+        return []
+
+    rows = []
+    items = []
+    _misparse_reported = False
+    _badts_reported = False
+    for L in p.read_text(encoding="utf-8").splitlines():
+        L = L.strip()
+        if not L:
+            continue
+        try:
+            rows.append(_json.loads(L))
+        except Exception as e:
+            if not _misparse_reported:
+                items.append({
+                    'kind': '检查本身失败',
+                    'soft': False,
+                    'claim': 'prior-art-misses.jsonl 里有解析不了的行，那几行没参与对账',
+                    'actual': f'{type(e).__name__}: {e}',
+                    'where': '自进化/prior-art-misses.jsonl',
+                })
+                _misparse_reported = True
+            continue
+
+    now = _dt.datetime.now()
+    pending = []
+    for r in rows:
+        if "actually" in r:
+            continue
+        try:
+            ts = _dt.datetime.fromisoformat(str(r.get("ts", "")))
+        except Exception as e:
+            if not _badts_reported:
+                items.append({
+                    'kind': '检查本身失败',
+                    'soft': False,
+                    'claim': 'prior-art-misses.jsonl 里有 ts 读不出来的记录，那几条没参与对账',
+                    'actual': f'{type(e).__name__}: {e}',
+                    'where': '自进化/prior-art-misses.jsonl',
+                })
+                _badts_reported = True
+            continue
+        pending.append(((now - ts).days, r.get("task", "")[:40]))
+
+    for age, task in pending:
+        item = {
+            'kind': f'漏报账本等待对账（已 {age} 天）',
+            'claim': '每一次查不到历史都要事后确认「到底漏没漏」',
+            'actual': f'{task} —— 还没标 actually',
+            'where': '自进化/prior-art-misses.jsonl',
+        }
+        if age < WARN_DAYS:
+            item['soft'] = True
+        items.append(item)
+    return items
+
+
 GROUPS = [
     ('lab 子命令引用', check_lab_refs),    ('绝对路径引用', check_paths),
     ('计数断言', check_counts),
@@ -1196,6 +1556,9 @@ GROUPS = [
     ('自研插件版本号：CHANGELOG 与 package.json 一致', check_plugin_versions),
     ('目录分类：新目录没归类', check_dir_classification),
     ('需求清单时效：多久没整理过', check_requirement_freshness),
+    ('检查器口径一致性：体检脚本的预算/报警线跟插件真值一致', check_instrument_consistency),
+    ('记忆引用：文档里的 mem_xxx 还在不在', check_memory_refs),
+    ("漏报账本对账", check_prior_art_misses),
 ]
 
 

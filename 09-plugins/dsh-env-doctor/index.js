@@ -15,8 +15,11 @@ const BILI_CONFIG = join(HOME, ".config", "billion-context", "billion-context.js
 const BILI_STATE = join(HOME, ".local", "state", "billion-context");
 const BILI_INSTANCES = join(BILI_STATE, "instances");
 const BILI_LOG = join(BILI_STATE, "bili.log");
-// 工作区路径：本源作者用 E:\DS公作区，其他人可用 DSH_WORKSPACE 覆盖。
-const WORKSPACE_DIR = process.env.DSH_WORKSPACE || "E:\\DS公作区";
+// 工作区路径：优先 DSH_WORKSPACE；其次「当前目录下有 tools/lab/lab.py」就当工作区（U 盘实例从 workspace\ 起）；
+// 都不成立时兜底作者本机路径。2026-12-02 改造：U 盘便携实例不能写死 E 盘。
+const WORKSPACE_DIR =
+  process.env.DSH_WORKSPACE ||
+  (existsSync(join(process.cwd(), "tools", "lab", "lab.py")) ? process.cwd() : "E:\\DS公作区");
 const WORKSPACE_ROOT = process.env.DSH_WORKSPACE_DRIVE || WORKSPACE_DIR.slice(0, 3);
 // 插件迭代工作区（可选功能）：默认指向工作区下的 dsh-plugin-iterate，可用 DSH_ITERATE_DIR 覆盖。
 // 目录不存在时，与之相关的检查项会报「文件未找到」，不影响其余体检项。
@@ -96,8 +99,9 @@ function checkWorkspace(workspace) {
     const raw = ps(
       `$ErrorActionPreference='Stop';$p='${p}';` +
         `$i=Get-Item -LiteralPath $p -Force;$acl=Get-Acl -LiteralPath $p;` +
+        `$fs=(Get-Volume -DriveLetter $p.Substring(0,1) -ErrorAction SilentlyContinue).FileSystemType;` +
         `$k=Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\PowerShell\\1\\ShellIds\\Microsoft.PowerShell' -Name ExecutionPolicy -ErrorAction SilentlyContinue;` +
-        `@{ owner=$acl.Owner; me=[Security.Principal.WindowsIdentity]::GetCurrent().Name; ` +
+        `@{ owner=$acl.Owner; me=[Security.Principal.WindowsIdentity]::GetCurrent().Name; fs=$fs; ` +
         `reparse=((($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or ($null -ne $i.LinkTarget)); ` +
         `policy=if($k){$k.ExecutionPolicy}else{''} } | ConvertTo-Json -Compress`,
     );
@@ -108,8 +112,13 @@ function checkWorkspace(workspace) {
 
   const owner = String(info.owner || "");
   const me = String(info.me || "");
+  const fsType = String(info.fs || "");
+  // exFAT / FAT 卷没有 NTFS ACL，Owner 恒为 Everyone，拿它比当前用户没有意义（U 盘便携实例）。
+  const noAcl = /^(exFAT|FAT32?|FAT|udf)$/i.test(fsType);
   if (owner.toLowerCase() === me.toLowerCase()) {
     out.push({ level: OK, title: "工作区 owner", detail: `${owner}` });
+  } else if (noAcl) {
+    out.push({ level: OK, title: "工作区 owner", detail: `${owner}（${fsType} 卷无 NTFS ACL，按 Everyone 处理，不适用 owner 检查）` });
   } else {
     out.push({
       level: FAIL,
@@ -307,7 +316,7 @@ function checkMemories() {
   const fiveChars = fiveList.reduce((n, m) => n + String(m?.content || "").length, 0);
   const fours = live.filter((m) => (m.importance ?? 3) === 4).length;
   const detail = `${liveCount} 条活跃${deprecatedCount > 0 ? ` · 另 ${deprecatedCount} 条已废弃` : ""} · 5/5:${fives} · 4/5:${fours} · ${(raw.length / 1024).toFixed(1)} KB · 正文 ${liveChars} 字符 · 5/5 ${fiveChars} 字符`;
-  // 净化触发条件（对齐 E:\DS公作区\自进化\记忆库优化规则.md）：
+  // 净化触发条件（对齐 D:\work\自进化\记忆库优化规则.md）：
   // 成本由「注入字符量」决定（字符是硬指标，条数只是近似），总条数只要别失控就不算问题。
   // 2026-10-27 用户拍板：上限从 7,500 扩到 12,000 字符（约 32 条）——边际成本实测 <1.5 元/月，可接受。
   // 2026-10-29 定档重算：dsh-memory v0.4.6 把注入预算 18,000 → 30,000、并给 4/5 保底 12,000，
@@ -319,9 +328,9 @@ function checkMemories() {
   // 4/5 保底 20,000 → 40,000；上面那组 24,000/48,000/90,000 是 60,000 时代的口径，会一直挂着误报。
   // 新口径按同一比例平移：5/5 正文 > 48,000（预算 40%）、估算注入 > 96,000（预算 80%）才提醒；
   // 条数线同步放宽（5/5 50 条、4/5 80 条、总 200 条），字符线 150,000。
-  // 注意这是「防失控」的粗线，精确口径在 E:\DS公作区\自进化\mem-maintain.py（它直接按 120,000 算）。
+  // 注意这是「防失控」的粗线，精确口径在 D:\work\自进化\mem-maintain.py（它直接按 120,000 算）。
   // 条数线只是「粗线」——2026-11-07 实测 5/5 有 51 条但只有 37,215 字符（远低于 48,000），
-  // 按 50 条报警等于「用近似指标否定精确指标」。对齐 E:\DS公作区\自进化\记忆库优化规则.md：
+  // 按 50 条报警等于「用近似指标否定精确指标」。对齐 D:\work\自进化\记忆库优化规则.md：
   //   字符才是硬指标，条数只是近似。50 → 60 条：60 条 × 800 字符 ≈ 48,000，正好对齐字符线。
   // 2026-11-09 再对齐（dsh-memory v0.6.16）：4/5 起**只注入一行索引**（约 79 字符/条），
   // 3/5 及以下同样进索引。于是两条旧口径同时失效：
@@ -1015,7 +1024,7 @@ function checkLocalTools() {
 }
 
 // ============ SSOT 一致性审计（2026-10-29 新增） ============
-// 独立脚本 E:\DS公作区\自进化\audit_ssot.py 负责干活（约 50-60 秒，扫全工作区 3000+ 文件），
+// 独立脚本 D:\work\自进化\audit_ssot.py 负责干活（约 50-60 秒，扫全工作区 3000+ 文件），
 // 这里只做"入口 + 统一格式"，不把审计逻辑搬进本插件：
 //   ① 职能不同 —— 本插件查"环境/插件现在能不能用"，审计查"文档与代码说的一致不一致"；
 //   ② 耗时差 100 倍（0.5s vs 55s），并进 only=all 会把每次巡检拖慢；
@@ -1271,7 +1280,7 @@ function checkMiscAndMcp() {
 
 function checkModelVersions() {
   const checks = [];
-  // LOCALAPPDATA 才是 Ollama 的默认安装位置；写死 C:\Users\Administrator 换用户就查不到。
+  // LOCALAPPDATA 才是 Ollama 的默认安装位置；写死 ~ 换用户就查不到。
   const OLLAMA_EXE = join(process.env.LOCALAPPDATA || join(HOME, "AppData", "Local"), "Programs", "Ollama", "ollama.exe");
 
   let localVer = "";
@@ -1285,7 +1294,18 @@ function checkModelVersions() {
     latestVer = String(j.tag_name || "").replace(/^v/, "");
   } catch {}
   const localNum = (localVer.match(/(\d+\.\d+\.\d+)/) || [])[1] || "";
-  if (localNum && latestVer && cmpVer(localNum, latestVer) < 0) {
+  // 2026-12-01 加：用户决定「暂时不升」的 Ollama 版本不该每轮都报 WARN。
+  // 判据来自 mem_mwggjsmd_d8jspc（2026-11-22 第二次实测）：0.40.16 的 Qwen3.8 Flash Next 省 27 GiB
+  // 是 Apple silicon 专属、0.40.17 的 Inkling 2 Mini 明确仅 Apple silicon；且 1.86 GB 安装包在本机
+  // 网络下下不动（官方源失败 / GitHub 直连 16 KB/s / 四个镜像 0 KB/s）。
+  // 白名单只列「具体版本」，不写范围——出新大版本时应该重新判断，不要被这条挡住。
+  const PINNED_OLLAMA = {
+    "0.40.15": "已知不升：0.40.16/0.40.17 是 Apple silicon 专属改进，且安装包本机下不动（mem_mwggjsmd_d8jspc）",
+  };
+  const pinReason = PINNED_OLLAMA[localNum];
+  if (pinReason) {
+    checks.push({ level: OK, title: "Ollama 版本（已知不升）", detail: localNum + "，最新 " + (latestVer || "?") + "——" + pinReason, fix: null });
+  } else if (localNum && latestVer && cmpVer(localNum, latestVer) < 0) {
     checks.push({ level: WARN, title: "Ollama 版本可升级", detail: "本地 " + localNum + " < 最新 " + latestVer, fix: null });
   } else {
     checks.push({ level: OK, title: "Ollama 版本", detail: (localNum || "?") + (latestVer ? "（最新 " + latestVer + "）" : ""), fix: null });
@@ -1356,7 +1376,7 @@ function taskStatus(t) {
 /**
  * 用户主动停用的任务不算故障，不该每轮报警。
  * 期望清单放数据文件，改配置不用改代码：
- *   E:\DS公作区\自进化\task-expectations.json
+ *   D:\work\自进化\task-expectations.json
  *   { "expectedDisabled": { "任务名": "为什么停用" } }
  * 只有"在清单里 + 状态 Disabled"才静音；新停掉的任务照旧报警。
  * 文件不存在/坏了 = 什么都不静音（fail-open 到"照旧报"，宁可吵也别漏）。
@@ -1487,12 +1507,28 @@ function checkDeep() {
 /* ================================================================ */
 /* 7. automation：插件 × 自动化任务覆盖矩阵                          */
 /* ================================================================ */
-// 登记「有哪些自动化任务、各服务哪些插件」。新增任务时在这里补一行，矩阵才认得；
-// 不登记的任务不会出现在覆盖统计里，但也不会被当成异常。
-const AUTOMATION_MAP = [
-  { task: "DSH-Memory-Weekly-Iterate", plugins: ["dsh-memory"], purpose: "记忆插件每周复盘并自我迭代" },
-  { task: "DSH-EnvDoctor-Iterate", plugins: ["@local/dsh-env-doctor"], purpose: "大内总管每月自检并自我迭代" },
-];
+/**
+ * 任务名 → 插件名的弱匹配：去掉 `DSH-` / `dsh-` 前缀、`@scope/` 作用域和分隔符后双向包含即算命中。
+ * 2026-12-03 改：原来靠手工登记表 `AUTOMATION_MAP`，新增任务必须回来补一行、忘了就漏检；
+ * 现在直接从系统里已注册的 `DSH-*` 任务推导——**新任务自动被检查**，不再有「登记了才认」的遗漏。
+ * 精确对应关系仍可由注册脚本写进任务的 Description（有则优先用），这里只兜底。
+ */
+function bindTaskToPlugins(taskName, plugins) {
+  const norm = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/^@[^/]+\//, "") // 去掉 npm scope
+      .replace(/^dsh[-_]/, "") // 去掉插件前缀
+      .replace(/[-_\s]/g, ""); // 去掉分隔符
+  const tn = norm(taskName);
+  if (!tn) return [];
+  return plugins
+    .filter((p) => {
+      const pn = norm(p.name);
+      return pn && (tn.includes(pn) || pn.includes(tn));
+    })
+    .map((p) => p.name);
+}
 
 
 /** 真正注册到系统里的计划任务（名字 → {state, code, last, next}）。 */
@@ -1545,54 +1581,37 @@ function checkAutomation() {
 
   const covered = new Map(); // 插件名 → [任务名]
 
-  for (const def of AUTOMATION_MAP) {
-    const t = tasks.get(def.task);
-    if (!t) {
-      // 任务登记了却没注册：对通配任务只提示，对专属任务算掉了
-      const targeted = def.plugins.filter((p) => p !== "*");
-      out.push({
-        level: def.plugins.includes("*") ? INFO : WARN,
-        title: `自动化任务未注册：${def.task}`,
-        detail: `${def.purpose}${targeted.length ? `（服务 ${targeted.join("、")}）` : ""}`,
-        fix: `重新运行对应的 register 脚本`,
-      });
-      continue;
-    }
+  for (const t of tasks.values()) {
     const { code, never, state, desc, key } = taskStatus(t);
+    const bind = bindTaskToPlugins(t.name, plugins);
+    const purpose = bind.length ? `服务 ${bind.join("、")}` : "";
 
     if (state === "Disabled") {
-      const why = expectedDisabled(def.task);
+      const why = expectedDisabled(t.name);
       if (why) {
         // 和 checkTasks/checkAutoLearn 共用同一份用户主动停用清单：
         // 已知停用只留 INFO 明细，不再单独报 WARN。
-        out.push({ level: INFO, title: `自动化任务已停用（已知）：${def.task}`, detail: `${def.purpose}｜${desc}｜停用原因：${why}`, fix: null, key });
+        out.push({ level: INFO, title: `自动化任务已停用（已知）：${t.name}`, detail: `${purpose}｜${desc}｜停用原因：${why}`, fix: null, key });
       } else {
-        out.push({ level: WARN, title: `自动化任务已禁用：${def.task}`, detail: `${def.purpose}｜${desc}`, fix: `schtasks /Change /TN "${def.task}" /ENABLE`, key });
+        out.push({ level: WARN, title: `自动化任务已禁用：${t.name}`, detail: `${purpose}｜${desc}`, fix: `schtasks /Change /TN "${t.name}" /ENABLE`, key });
       }
     } else if (code === 267011 && never) {
-      out.push({ level: INFO, title: `自动化任务 ${def.task} 尚未跑过`, detail: `${def.purpose}｜${desc}`, fix: `schtasks /Run /TN "${def.task}"`, key });
+      out.push({ level: INFO, title: `自动化任务 ${t.name} 尚未跑过`, detail: `${purpose}｜${desc}`, fix: `schtasks /Run /TN "${t.name}"`, key });
     } else if (code !== 0 && code !== 267009 && code !== 267010) {
       out.push({
         level: WARN,
-        title: `自动化任务上次失败：${def.task}`,
-        detail: `${def.purpose}｜${desc}`,
-        fix: `照旧用 schtasks /Run /TN "${def.task}" 重跑（直接调脚本不会更新任务记录）`,
+        title: `自动化任务上次失败：${t.name}`,
+        detail: `${purpose}｜${desc}`,
+        fix: `照旧用 schtasks /Run /TN "${t.name}" 重跑（直接调脚本不会更新任务记录）`,
         key,
       });
     } else {
-      out.push({ level: OK, title: `自动化任务 ${def.task}`, detail: `${def.purpose}｜${desc}`, key });
+      out.push({ level: OK, title: `自动化任务 ${t.name}`, detail: `${purpose}｜${desc}`, key });
     }
 
-    for (const p of def.plugins) {
-      if (p === "*") {
-        for (const pl of plugins) {
-          if (!covered.has(pl.name)) covered.set(pl.name, []);
-          covered.get(pl.name).push(def.task);
-        }
-      } else if (plugins.some((x) => x.name === p)) {
-        if (!covered.has(p)) covered.set(p, []);
-        covered.get(p).push(def.task);
-      }
+    for (const p of bind) {
+      if (!covered.has(p)) covered.set(p, []);
+      covered.get(p).push(t.name);
     }
   }
 
@@ -2065,12 +2084,10 @@ async function checkInventory() {
   const plugins = pluginNames();
   const tasks = readScheduledTasks();
   const covered = new Map();
-  for (const def of AUTOMATION_MAP) {
-    if (!tasks.has(def.task)) continue;
-    for (const p of def.plugins) {
-      if (p === "*") continue;
+  for (const t of tasks.values()) {
+    for (const p of bindTaskToPlugins(t.name, plugins)) {
       if (!covered.has(p)) covered.set(p, []);
-      covered.get(p).push(def.task.replace(/^DSH-/, ""));
+      covered.get(p).push(t.name.replace(/^DSH-/, ""));
     }
   }
 
@@ -2449,7 +2466,7 @@ export const apply = (ctx, config) => {
         only: {
           type: "string",
           enum: ["all", "workspace", "bili", "paths", "plugins", "tasks", "automation", "health", "inventory", "tools", "ssot", "version", "changes", "bundles"],
-          description: "只跑某一组。all=工作区+目录+bili+计划任务（不含 plugins/ssot，因为一个要联网、一个要跑 1 分钟）；changes=只查插件增减/升级+客户端 bundle 一致性；bundles=只查客户端 bundle 一致性（exports/main/注册 id，防启动崩溃）；ssot=数据腐化审计（文档参数 vs 代码真值、索引、依赖、死代码/死链、残留）。",
+          description: "只跑某一组。all=全量 12 组（工作区/目录/bili/计划任务 + 记忆/插件目录/版本同步/客户端 bundle/磁盘/配置漂移/工具链/本地工具/模型版本/杂项 + 插件更新检查/插件风险 + 数据腐化审计），2026-12-01 起把原来要单独跑的 plugins 和 ssot 也并进来了（代价约慢 20 秒，换来一个键查完）；changes=只查插件增减/升级+客户端 bundle 一致性；bundles=只查客户端 bundle 一致性（exports/main/注册 id，防启动崩溃）；ssot=数据腐化审计（文档参数 vs 代码真值、索引、依赖、死代码/死链、残留）。",
         },
         deep: { type: "boolean", description: "额外调用 check.mjs 做全量 11 项检查（慢，几秒）。" },
         fix: { type: "boolean", description: "自动执行安全的修复动作（建目录等），危险操作仍只返回命令。" },
@@ -2471,7 +2488,7 @@ export const apply = (ctx, config) => {
       if (only === "all" || only === "bili") checks = checks.concat(checkBili());
       if (only === "all" || only === "paths") checks = checks.concat(checkPaths());
       if (only === "all" || only === "tasks") checks = checks.concat(checkTasks(only === "tasks"));
-      if (only === "all") checks = checks.concat(checkMemories(), checkPluginDirs(), checkPluginDrift(), checkSourceVersionSync(), checkClientBundles(), checkDisk(), checkConfigDrift(), checkToolchain(), checkLocalTools(), checkModelVersions(), checkMiscAndMcp());
+      if (only === "all") checks = checks.concat(checkMemories(), checkPluginDirs(), checkPluginDrift(), checkSourceVersionSync(), checkClientBundles(), checkDisk(), checkConfigDrift(), checkToolchain(), checkLocalTools(), checkModelVersions(), checkMiscAndMcp(), await checkPlugins({ noNetwork }), checkPluginRisk(), checkSsotAudit());
       if (only === "tools") checks = checks.concat(checkLocalTools(), checkMiscAndMcp());
       if (only === "changes") checks = checks.concat(checkPluginDrift(), checkSourceVersionSync(), checkClientBundles());
       if (only === "bundles") checks = checks.concat(checkClientBundles());

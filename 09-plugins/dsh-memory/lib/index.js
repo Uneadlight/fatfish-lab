@@ -34,7 +34,7 @@ const ASSET_MAP_MAX = 12000;
 const IDENTITY = join(DSH_HOME, "memory", "identity.md");
 const IDENTITY_MAX = 8000;
 // 编程知识库：记忆库放长期规则，知识库放踩坑细节；memory_search 搜不中时回退查这里（2026-10-28 新增）
-const KNOWLEDGE_DIR = join("E:\\DS公作区", "学习计划", "01-编程", "知识库");
+const KNOWLEDGE_DIR = join("E:\\DS公作区", "知识库", "05-编程");
 const SKILLS_DIR = join(DSH_HOME, "skills");
 
 // ── 并发写保护（2026-10-29）────────────────────────────────────────────────
@@ -45,6 +45,16 @@ const SKILLS_DIR = join(DSH_HOME, "skills");
 //   ② 写前比对文件签名，发现被别人改过就重读 + 按 id 合并（updatedAt 新者胜）
 // 单进程正常路径零成本：签名没变就不做任何合并。
 const STORE_LOCK = STORE + ".lock";
+// 引用脏标记（2026-11-29）：写入含「用户原话」声称的记忆时留个痕，
+// 让 `lab wrap` 用 O(1) 的成本发现「有新的引用需要核一次」，不用靠我记得。
+const QUOTE_DIRTY = join(DSH_HOME, "memory", "quote-dirty");
+// 声称词（2026-12-03 扩：5 → 11）。旧版只认「用户原话/你说过/你原话/用户说过/他原话」，
+// 12-02 那次捏造指令「用户说：『你把安装包再跑一遍』」的形态一个都不命中。
+// 这里不区分强弱档：`memory_save` 只需要知道「这条写到别人的话了，该提醒核一次」，
+// 强弱与冒号约束是 `tools/lab/quoteaudit.py` 的事（那边分档是因为要出报告、误报要低）。
+const QUOTE_CLAIM_RE = /(?:用户原话|用户说过|用户说|用户让我|用户要我|你原话|你说过|你让我|你说的|他原话|User said)/i;
+// 消息号：m22861 这种。带号的引用事后能核，不带号的只能靠自觉——所以没号时提醒。
+const MEM_REF_RE = /\bm\d{5}\b/;
 const LOCK_WAIT_MS = 2000;
 const LOCK_STALE_MS = 10_000;
 let loadedSig = null; // 上次 loadDb 读到的 "mtimeMs:size"
@@ -63,30 +73,91 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+// 本进程当前持有的锁身份（2026-11-29 加栅栏令牌）。
+// 锁文件内容形如 `<pid> <ISO 时间> <nonce>`，nonce 随机不可猜；
+// 写入前和释放前都要拿它回读锁文件，确认「这锁还是我的」。
+let currentLockNonce = null;
+
+function newLockNonce() {
+  return (
+    process.pid.toString(36) +
+    "-" +
+    Date.now().toString(36) +
+    "-" +
+    Math.random().toString(36).slice(2, 10)
+  );
+}
+
+/** 锁还是不是我的？读不到（被删）或内容不含我的 nonce 都算「不是」。 */
+function ownsLock(nonce) {
+  if (!nonce) return false;
+  try {
+    return readFileSync(STORE_LOCK, "utf8").includes(nonce);
+  } catch {
+    return false; // 锁文件不见了 → 我被清过
+  }
+}
+
+/** 记一笔「有新的引用声称写入」，供 lab wrap 零成本发现。失败不影响主流程。 */
+function markQuoteDirty(id) {
+  try {
+    appendFileSync(QUOTE_DIRTY, JSON.stringify({ at: new Date().toISOString(), id }) + "\n");
+  } catch {
+    /* 标记写不进去不该让记忆保存失败 */
+  }
+}
+
+function logFenced(reason) {
+  try {
+    const line = `${new Date().toISOString()} pid=${process.pid} lost=${currentLockNonce || "-"} reason=${reason}\n`;
+    appendFileSync(join(dirname(STORE), "fenced.log"), line, "utf8");
+  } catch {
+    /* 日志失败不影响主流程 */
+  }
+}
+
 /** 抢锁；抢不到也在超时后放行（宁可写，也不要因为一个坏锁彻底写不进去）。 */
 function acquireStoreLock() {
+  const nonce = newLockNonce();
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
       const fd = openSync(STORE_LOCK, "wx");
-      writeFileSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
+      writeFileSync(fd, `${process.pid} ${new Date().toISOString()} ${nonce}\n`);
       closeSync(fd);
-      return true;
+      currentLockNonce = nonce;
+      return nonce;
     } catch {
       try {
         const st = statSync(STORE_LOCK);
         if (Date.now() - st.mtimeMs > LOCK_STALE_MS) unlinkSync(STORE_LOCK); // 崩溃残留
-      } catch { /* 锁刚被释放，直接重试 */ }
-      if (Date.now() > deadline) return false;
+      } catch {
+        /* 锁刚被释放，直接重试 */
+      }
+      if (Date.now() > deadline) {
+        // 没抢到锁也要写（可用性优先），但必须留痕——这是「明知没有互斥仍然写」。
+        currentLockNonce = null;
+        logFenced("acquire-timeout");
+        return null;
+      }
       sleepSync(15);
     }
   }
 }
 
-function releaseStoreLock() {
+function releaseStoreLock(nonce) {
   try {
+    // 栅栏：锁已经不是我的就不动它，否则会把别人的锁删掉（三人并发的源头）。
+    if (nonce && !ownsLock(nonce)) {
+      logFenced("release-not-owner");
+      return;
+    }
     unlinkSync(STORE_LOCK);
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  } finally {
+    if (currentLockNonce === nonce) currentLockNonce = null;
+  }
 }
 
 function logConflict(info) {
@@ -206,7 +277,7 @@ function writeStore(db) {
  */
 function saveDb(db) {
   mkdirSync(dirname(STORE), { recursive: true });
-  acquireStoreLock();
+  const nonce = acquireStoreLock();
   try {
     let final = db;
     const sigNow = fileSig();
@@ -220,10 +291,28 @@ function saveDb(db) {
         }
       }
     }
+    // 栅栏校验（2026-11-29）：抢锁到写盘之间，锁可能已被判陈旧而清掉、被别人拿走。
+    // 这时我已是「僵尸」——书里第 9 章：它还不知道自己失去租约，仍把自己当持有者行事。
+    // 宁可这次写失败（调用方会看到错误，数据不丢），也不要盲写覆盖别人的改动。
+    // 处理方式**不是抛错**：2026-11-29 对照实测，抛错会让「并发 4x5 条」丢 1 条
+    // （原版 3 轮都是 20/20）——因为调用方没有重试，被我拒绝的那条就永远没了。
+    // 记忆库的第一目标是「不丢」，不是「绝不被覆盖」。所以这里降级成**强制合并**：
+    // 重新读盘 -> 按 id 合入别人的改动 -> 再写。合并不丢数据，只是可能白写一次。
+    if (nonce && !ownsLock(nonce)) {
+      logFenced("write-not-owner");
+      const disk = loadDb();
+      if (disk && Array.isArray(disk.memories)) {
+        const merged = mergeDbs(disk, db);
+        if (merged.changed) {
+          final = { ...db, memories: merged.memories };
+          logConflict(merged);
+        }
+      }
+    }
     writeStore(final);
   } finally {
     pendingDeletes.clear();
-    releaseStoreLock();
+    releaseStoreLock(nonce);
   }
 }
 
@@ -269,13 +358,34 @@ function fmtOne(m) {
   const imp = m.importance ?? 3;
   const used = m.lastUsedAt ? `，上次用 ${String(m.lastUsedAt).slice(0, 10)}` : "";
   const dead = m.deprecated ? `，已废弃→${m.supersededBy || "?"}` : "";
-  return `- [${tags}][${imp}/5] ${m.content} (${m.id}${used}${dead})`;
+  const src = sourceLabel(m);
+  return `- [${tags}][${imp}/5]${src} ${m.content} (${m.id}${used}${dead})`;
+}
+
+/** 记忆来源（2026-12-03，v0.6.23）：决定「该信谁」。
+ *  起因：用户 m21446 指出——记忆库有「存多少」的分层，没有「该信谁」的分层：
+ *  实测（我自己跑出来的）、外部吸收（视频/文章/别人的做法/官方文档）、推断（我推的）
+ *  在注入里一视同仁。判据：来源决定的是「读到它时该给几分信任」，
+ *  所以它不进 importance（那是「多重要」），只做**同级内排序** + 在文本里标出来——
+ *  我是注入文本的读者，看到 [推断] 自己就会谨慎，这比纯排序更直接。 */
+const SOURCE_WEIGHT = { measured: 2, external: 1, inferred: 0 };
+const SOURCE_LABEL = { measured: "[实测]", external: "[外部]", inferred: "[推断]" };
+function sourceWeight(m) {
+  const v = SOURCE_WEIGHT[String(m?.source || "")];
+  return v === undefined ? 1 : v; // 未标来源 = 中性，与「外部吸收」同级
+}
+function sourceLabel(m) {
+  return SOURCE_LABEL[String(m?.source || "")] || "";
 }
 
 function sortMemories(memories) {
   return [...memories].sort((a, b) => {
     const d = (b.importance ?? 3) - (a.importance ?? 3);
     if (d !== 0) return d;
+    // 同级内：实测 > 外部吸收 > 推断（2026-12-03）。只影响「同 importance 谁先上」，
+    // 不动 importance 主序——5/5 的推断类记忆依然全量注入，只是排在实测后面。
+    const ds = sourceWeight(b) - sourceWeight(a);
+    if (ds !== 0) return ds;
     const ua = String(a.lastUsedAt || a.updatedAt || "");
     const ub = String(b.lastUsedAt || b.updatedAt || "");
     return ub.localeCompare(ua);
@@ -321,7 +431,7 @@ function ngramRecall(memories, query) {
     .map((x) => x.m);
 }
 
-/** 记忆库搜不中时的第四级兜底：按 2-gram 查编程知识库（E:\DS公作区\学习计划\01-编程\知识库）。
+/** 记忆库搜不中时的第四级兜底：按 2-gram 查编程知识库（D:\work\学习计划\01-编程\知识库）。
  *  记忆库放"长期规则/结论"，知识库放"踩坑细节/课程笔记"；两边都用 queryGrams 打分，取命中 ≥2 的文件。 */
 function searchKnowledge(query, limit = 5) {
   const qg = queryGrams(query);
@@ -402,7 +512,7 @@ function fmtDigest(m) {
   title = title.replace(/\s+/g, " ").trim();
   const tags = (m.tags || []).slice(0, 3).join("/") || "未分类";
   const used = m.lastUsedAt ? `·${String(m.lastUsedAt).slice(0, 10)}` : "";
-  return `- ${title} 〔${tags}〕${m.id}${used}`;
+  return `- ${sourceLabel(m)}${title} 〔${tags}〕${m.id}${used}`;
 }
 
 /** 长条目的摘要行（2026-11-23，v0.6.20）。
@@ -1425,7 +1535,7 @@ function attachRecall(ctx, agent) {
 }
 
 /** 仅供 iterate/ 下的测试脚本用；插件运行时不会读它。 */
-export const __test = { queryGrams, recallPick, buildRecallNotice, userTextOf, lastRecallAt, maybeHintRecall, readHealthLine, readRecallLine, readToolHintLine, writeToolHint, renderInjection };
+export const __test = { queryGrams, recallPick, buildRecallNotice, userTextOf, lastRecallAt, maybeHintRecall, readHealthLine, readRecallLine, readToolHintLine, writeToolHint, renderInjection, acquireStoreLock, releaseStoreLock, ownsLock, newLockNonce, logFenced, STORE_LOCK, QUOTE_DIRTY, QUOTE_CLAIM_RE, markQuoteDirty };
 
 export function apply(ctx) {
   const systemPrompt = ctx.get("systemPrompt");
@@ -1473,10 +1583,11 @@ export function apply(ctx) {
     parameters: {
       type: "object",
       properties: {
-        content: { type: "string", description: "记忆内容，一句话或一小段，必须自包含（不依赖当前对话上下文）。" },
+        content: { type: "string", description: "记忆内容，一句话或一小段，必须自包含（不依赖当前对话上下文）。**写之前先分档**（2026-11-30 定）：①本质——前提已推到不能再推（「我叫杨溯」再往前推是「我不是我」，那不是前提是废话）→ 不写前提；②知识——前提还能往前推、推一步就变错 → 写「在什么前提下对 / 在什么前提下错」；③做法——要做 X → 写「什么条件下该做 / 不该做」。判据不是「要不要写」，是「条件变了它会不会变成错的」。" },
         tags: { type: "array", items: { type: "string" }, description: "可选标签，比如 preference / fact / project / lesson。" },
         importance: { type: "number", description: "重要性 1-5，默认 3；越高的记忆越靠前注入。" },
         horizon: { type: "string", enum: ["short", "long"], description: "可选：时效。short = 这几天正在做的事，不管多长都全文注入、不占 5/5 竞争位（上限 8 条 / 12,000 字符），任务做完记得改回 long；不填 = long（默认，长条目只给前 150 字摘要）。" },
+        source: { type: "string", enum: ["measured", "external", "inferred"], description: "可选：这条记忆从哪来——measured=我自己实测/跑出来的；external=外部吸收（视频/文章/别人的做法/官方文档）；inferred=我推断的（没有直接证据）。决定注入时的同级排序与 [实测]/[外部]/[推断] 标记。不填 = 未标来源，按中性处理。" },
         supersedes: { type: "array", items: { type: "string" }, description: "可选：这条新记忆取代的旧记忆 id 列表。旧条目会被标记 deprecated（不再注入、不再算冲突），并指向新条目。" },
       },
       required: ["content"],
@@ -1513,6 +1624,8 @@ export function apply(ctx) {
         importance: clampImportance(args?.importance),
         // v0.6.21：短期记忆（正在做的任务）给全文注入；不填 = long，不带这个字段以免污染存量格式
         ...(args?.horizon === "short" ? { horizon: "short" } : {}),
+        // v0.6.23：来源（决定「该信谁」）；不填就不带这个字段，避免污染存量格式
+        ...(args?.source ? { source: String(args.source) } : {}),
         createdAt: nowIso(),
         updatedAt: nowIso(),
         lastVerifiedAt: nowIso(),
@@ -1529,13 +1642,23 @@ export function apply(ctx) {
       }
       if (superseded.length > 0) memory.supersedes = superseded;
       db.memories.push(memory);
+      const claimHit = QUOTE_CLAIM_RE.test(String(content));
+      const hasRef = MEM_REF_RE.test(String(content));
+      if (claimHit) markQuoteDirty(memory.id);
       saveDb(db);
-      const tail =
-        superseded.length > 0
-          ? `\n已标记 ${superseded.length} 条旧记忆为废弃（不再注入）：${superseded.join(", ")}`
-          : overlaps.length > 0
-            ? `\n⚠ 可能与下列旧记忆冲突（若新结论取代它们，请重存并带 supersedes）：${overlaps.map((x) => `${x.m.id}「${String(x.m.content).slice(0, 40)}…」`).join("；")}`
-            : "";
+      const tailParts = [];
+      if (superseded.length > 0) {
+        tailParts.push(`已标记 ${superseded.length} 条旧记忆为废弃（不再注入）：${superseded.join(", ")}`);
+      } else if (overlaps.length > 0) {
+        tailParts.push(`⚠ 可能与下列旧记忆冲突（若新结论取代它们，请重存并带 supersedes）：${overlaps.map((x) => `${x.m.id}「${String(x.m.content).slice(0, 40)}…」`).join("；")}`);
+      }
+      // 引用提醒（2026-12-03 加）：写到「用户说/你让我」这类声称却没带消息号时提醒。
+      // 按 2026-11-29 用户 m05099 的判据「写了带原话的记忆就核一次」——这里只提醒不拒绝：
+      // 拒绝会让我为了绕过它干脆不存记忆（`mem_mx1mcc1o_93g7ix` 栅栏令牌第一版「锁不是我的就 throw」丢数据的教训）。
+      if (claimHit && !hasRef) {
+        tailParts.push("⚠ 这条写到了「用户说/你让我」之类的引用，但没带消息号（mNNNNN）。已标 quote-dirty：顺手跑一次 `lab quoteaudit` 回原文核对，或补上消息号后 memory_update。");
+      }
+      const tail = tailParts.length > 0 ? "\n" + tailParts.join("\n") : "";
       const rep = injectionReport();
       // 百分比一律用「正文占用 / 准入上限」：正文才是被预算约束的量，
       // 表头/尾行那些固定开销不该算进分子（否则 62,189 字符对 62,080 上限会算出 >100%）。

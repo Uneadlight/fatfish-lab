@@ -20,7 +20,7 @@ HOME = os.path.expanduser("~")
 GIT = r"~/.dsh\profiles\desktop\node_modules\@dsh-ops\bash-win32-x64\ucrt64\bin\git.exe"
 PY = sys.executable
 MEM = os.path.join(HOME, ".dsh", "memory", "memories.json")
-KB = r"D:\work\学习计划\01-编程\知识库"
+KB = r"D:\work\知识库\05-编程"
 IDX = os.path.join(KB, ".kb-index.json")
 SKILL = os.path.join(HOME, ".dsh", "profiles", "desktop", "node_modules", "@local",
                      "dsh-workflow-skill", "skills", "workflow", "SKILL.md")

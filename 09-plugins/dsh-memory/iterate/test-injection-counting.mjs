@@ -22,6 +22,8 @@ mkdirSync(memDir, { recursive: true });
 const store = join(memDir, "memories.json");
 
 const now = new Date().toISOString();
+// v0.6.0 起新存的 4/5 先进检索池。这个文件测的是**计数口径**，
+// 所以 fixture 用 pinned 代表"改造前的老记忆"，分层逻辑由 test-memory-tiers.mjs 覆盖。
 const mem = (id, content, importance) => ({
   id,
   content,
@@ -29,6 +31,7 @@ const mem = (id, content, importance) => ({
   importance,
   createdAt: now,
   updatedAt: now,
+  pinned: true,
 });
 
 writeFileSync(
@@ -55,7 +58,7 @@ writeFileSync(
 );
 
 process.env.DSH_HOME = root;
-const mod = await import(pathToFileURL("D:\work\\dsh-memory\\lib\\index.js").href);
+const mod = await import(pathToFileURL("E:\\DS公作区\\dsh-memory\\lib\\index.js").href);
 
 let sectionText = null;
 const tools = new Map();
@@ -113,7 +116,10 @@ const save = tools.get("memory_save"); // 必须在 apply 之后取，apply 时�
   const out = await save.execute({ content: "GAUGE_PROBE_A", tags: ["t"], importance: 3 });
   const g = parseGauge(out);
   ok(g.chars === text().length, `A8 仪表盘字符数 == 真实注入长度（${g.chars} vs ${text().length}）`);
-  ok(g.limit === 60000, `A9 准入上限取 max(60000, 5/5 占用+20000) = ${g.limit}`);
+  // 预算在 v0.5.0 从 60,000 翻倍到 120,000（用户 2026-11-02 拍板"不差那点钱"）。
+  // 这个断言就是用来在「预算被改动」时立刻报警的，所以硬编码并在旁边写明来源。
+  const EXPECTED_BUDGET = 120000;
+  ok(g.limit === EXPECTED_BUDGET, `A9 准入上限取 max(${EXPECTED_BUDGET}, 5/5 占用+40000) = ${g.limit}`);
   ok(g.pct === Math.round((g.body / g.limit) * 100), "A10 百分比 == round(正文占用/准入上限)");
   ok(g.pct <= 100, `A11 百分比不越界（${g.pct}%）`);
   ok(String(out).includes("按设计不注入"), "A12 memory_save 也说清 3/5 是按设计不注入");
@@ -137,13 +143,25 @@ const save = tools.get("memory_save"); // 必须在 apply 之后取，apply 时�
 }
 
 // ---------- 阶段 C：4/5 塞不下 → 只报真正因预算缺席的那几条 ----------
+// v0.6.0 起新存的 4/5 会先进检索池、不参与预算竞争（那是另一种"不在 prompt 里"）。
+// 这个阶段测的是**预算缺席的计数会不会错位**，所以三条超长 4/5 必须预置成 pinned 的老记忆。
 {
   const markers = [];
+  const diskC = JSON.parse(readFileSync(store, "utf8"));
   for (let i = 0; i < 3; i++) {
     const marker = `BIG4_${i} `;
     markers.push(marker);
-    await save.execute({ content: marker + "c".repeat(20000), tags: ["t"], importance: 4 });
+    diskC.memories.push({
+      id: `m_big4_${i}`,
+      content: marker + "c".repeat(20000),
+      tags: ["t"],
+      importance: 4,
+      createdAt: now,
+      updatedAt: now,
+      pinned: true,
+    });
   }
+  writeFileSync(store, JSON.stringify(diskC, null, 2) + "\n", "utf8");
   const out = await save.execute({ content: "GAUGE_PROBE_C", tags: ["t"], importance: 3 });
   const g = parseGauge(out);
   const t = text();
@@ -153,7 +171,10 @@ const save = tools.get("memory_save"); // 必须在 apply 之后取，apply 时�
   ok(tail.foursShown < tail.foursTotal, `C3 有 4/5 装不下（${tail.foursShown}/${tail.foursTotal}）`);
   ok(tail.hidden === tail.foursTotal - tail.foursShown, "C4 缺席数 == 总数 - 注入数（不再错位）");
   ok(tail.hiddenLimit === g.limit, `C5 尾行报的上限与仪表盘一致（${tail.hiddenLimit} vs ${g.limit}）`);
-  const appeared = markers.filter((mk) => t.includes(mk)).length;
+  // 实际出现的 4/5 = 基线三条（FOUR_A/B/C，pinned 恒在）+ markers 里装得下的那几条。
+  // 不能只数 markers——那样会把"基线占的位"漏掉，比出来就是 2 vs 5 这种假差异。
+  const baselineShown = ["FOUR_A", "FOUR_B", "FOUR_C"].filter((s) => t.includes(s)).length;
+  const appeared = markers.filter((mk) => t.includes(mk)).length + baselineShown;
   ok(appeared === tail.foursShown, `C6 真实出现的 4/5 条数 == 尾行报的注入数（${appeared} vs ${tail.foursShown}）`);
   ok(g.pct === Math.round((g.body / g.limit) * 100) && g.pct <= 100, `C7 百分比自洽且不越界（${g.pct}%）`);
   ok(tail.below === 7, `C8 3/5 及以下累计 7 条按设计不注入（4 条基线 + 3 条探测，实际 ${tail.below}）`);

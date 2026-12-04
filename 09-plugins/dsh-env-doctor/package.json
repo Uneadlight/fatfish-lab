@@ -1,6 +1,6 @@
 {
   "name": "@un10086/dsh-env-doctor",
-  "version": "0.6.25",
+  "version": "0.6.26",
   "type": "module",
   "description": "大内总管（Env Doctor）：DSH 的插件与环境大管家——一条命令查清全部运行状态、逐插件验证加载、自动化覆盖、工具链与模型版本，并带后台巡检守护。",
   "license": "MIT",
@@ -27,6 +27,10 @@
     "README.md",
     "LICENSE"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Uneadlight/fatfish-lab.git"
+  },
   "bugs": {
     "url": "https://github.com/Uneadlight/fatfish-lab/issues"
   },

@@ -207,11 +207,25 @@ def _path_options_with(domains: list[dict], query: str) -> list[str]:
         raise RouteError(f"读回校验需要 tier.py，但导入失败：{exc}") from exc
     old = getattr(tier, "PATH_OPTIONS", None)
     tier.PATH_OPTIONS = domains
+    # 2026-11-26 修：tier_matcher.set_lib() 是全局单例，**后注册的赢**。
+    # test_route.py 用 spec_from_file_location 加载了第二份 tier，它把 _LIB_NS
+    # 覆盖成第二份的命名空间；之后改 tier.PATH_OPTIONS 对 path_options() 就不生效了
+    # （读的还是第二份的真实域 → 读回假阴性）。这里显式把命名空间换回当前 tier。
+    try:
+        import tier_matcher as _tm
+
+        old_ns = getattr(_tm, "_LIB_NS", None)
+        _tm._LIB_NS = vars(tier)
+    except Exception:  # noqa: BLE001
+        _tm = None
+        old_ns = None
     try:
         opts = tier.path_options(query)
     finally:
         if old is not None:
             tier.PATH_OPTIONS = old
+        if _tm is not None:
+            _tm._LIB_NS = old_ns
     return [o.get("domain") for o in opts]
 
 

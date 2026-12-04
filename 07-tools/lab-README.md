@@ -76,6 +76,19 @@ lab stage                # 真拷
 - 三层脱敏（`~`→`%USERPROFILE%`、`D:\work`→`D:\work`、主机名→`<host>`，顺序敏感）。
 - 8 类凭证正则扫描，**命中非 0 就 `[STOP]` 不许发布**。扫描时豁免含 `re.compile(` 的行，否则扫描器自己抓自己。
 
+### `lab find <名字>` —— 四层同时搜，治「我没搜到 = 不存在」
+
+```bash
+lab find 01-lowlevel      # 上午我说「这个目录我一个都没有」，它会在第 2 层命中
+lab find "tests.yml"      # 下午我说「仓库没有 CI」，它会在第 3 层（.github）命中
+```
+
+四层固定不变：①工作区根（不含 `repos/`，不跳隐藏）②`repos/` 下每个 git 克隆 ③含隐藏目录（`.github` / `.dsh` 这类）④DSH profile。
+
+**判据**：只有四层全空，它才打印「可以下不存在的结论」。任一层命中就打印「不许说不存在」。
+
+为什么要有这条命令：2026-11-28 我连续两次把「我在某一层没搜到」当成「不存在」——上午说清单里 11 个目录都没有（其实在 `repos/dafeiyu-lab/`），下午说仓库没有 CI（其实在 `.github/workflows/tests.yml`）。**把「要搜哪几层」固化成命令，比提醒自己「搜全一点」可靠。**
+
 ### `lab asar` —— 读 `app.asar`（替代 4 个 `_asar_*.cjs`）
 
 ```powershell
@@ -106,6 +119,32 @@ lab plugins
 ```
 
 三列：版本、是否有客户端 bundle（`Y`/`-`）、描述。**`MISSING` 表示 package.json 里声明了但 node_modules 里没有**——这个正是环境坏掉的第一信号。
+
+### `lab outdated` —— 查第三方插件有没有新版（只报不升）
+
+```powershell
+lab outdated                       # 全部第三方包：当前 vs npm 最新
+lab outdated --json                # 机读
+lab outdated --profile <目录>      # 换一个 profile
+```
+
+五列：包名、当前版本（读 `node_modules/<pkg>/package.json`）、npm 最新版（读 `registry.npmmirror.com/<pkg>/latest`，不起子进程）、差距（`major`/`minor`/`patch`/`-`）、判定。
+
+**跳过谁**：`deploy.py` 的 `SELF_BUILT`（自研，从源码里正则抠出来，不扫目录）+ `@local/*` + `PINNED_PKGS`（`dsh-context` 用户 2026-11-18 定「已停更，够用」）。
+
+### `lab pluginsync` —— 自研插件版本 vs 发布仓库快照（只列差异不改）
+
+```powershell
+lab pluginsync                     # 默认快照目录 repos/dafeiyu-lab/09-plugins
+lab pluginsync --json              # 机读
+lab pluginsync --check             # 有差异退 1（给 wrap / CI 用）
+```
+
+按 `deploy.py` 的 `SELF_BUILT` 顺序，把源码 `package.json` 的 version 和快照 `09-plugins/<目录>/package.json` 的 version 并排列出，判五态：**一致 / 快照落后 / 快照缺失 / 源码缺失 / 两边都缺**；另列「孤儿快照」（快照里有、`SELF_BUILT` 没有，如 `dsh-papers-panel`）。
+
+**只列不改**：同步要过 `lab stage`（脱敏 + 安全扫描）和用户认可，自动拷过去等于绕过这两个闸门。默认退 0（只报告），`--check` 才在有差异时退 1。
+
+**判据不是「有更新就跟」**——脚本末尾会印一句「先看更新内容，评估对我有没有用，再决定」。大版本先读 CHANGELOG；小版本一般可升；补丁风险最低。查不到的（非 npm 公开包）标「可能不是 npm 公开包（HTTP 404）」，不是错误。
 
 ### `lab issue` —— 看 / 评论 / 关 issue（替代 `_close_issue2.py` 这类）
 
@@ -157,6 +196,7 @@ lab observe stamp                         # 看当前规则版本
 数据落在 `自进化/observe.jsonl` 与 `observe-mode.json`。
 
 ### `lab commit` —— 提交并推送（替代 5 个 `_commit_*.py` / `_push.py`）
+- `lab commit` 加了两道出口闸（2026-11-29）：动了知识资产（`tools/lab/`、`dsh-workflow-skill/`、`tools/asr/` 等）必须回答「知识吸收走了吗」——走过加 `--absorb-done`，没走加 `--skip-absorb "<原因>"`（原因会打印留痕）。**只保证不静默漏掉，判断不了走得对不对。**
 
 来源：2026-11-02 那天光"上传到仓库"就手写了 5 个一次性脚本，每个都在重填同样四个坑。
 
@@ -335,6 +375,13 @@ lab correction stats      # 按标签统计
 |---|---|---|
 | `pre` | **任何任务开工前**（一条命令替代分开跑 recall/tier/selfcheck） | 三合一：记忆提词 + 档位路线 + 机制一致性；selfcheck 全绿时只占一行 |
 | `now` | **说任何时间词之前**（刚才/上一轮/多久前、以及「昨天/上周」想出口时） | 报本地时间 + 档位行；`--since <ISO>` 直接算「距它多久」，例 `lab now --since 2026-11-09T13:52` → `18 分钟前`。2026-11-09 我把 11 分钟前说成「昨天」，这道就是那次整改 |
+| `trash` | **要删任何东西时**（临时文件、中间产物、旧备份） | **删除的唯一入口**：默认移进回收站，`--forever` 才永久删，`--dry` 只看会删什么。删完自动去回收站里按名字核对，**查不到就不报成功**。拒绝删盘符根/工作区根/`~/.dsh`/`~/.config`/`.git`/含 `..` 的路径。2026-11-28 立：我清理 396 帧截图时用 `rm -rf` 直接永久删，用户打开回收站看不到才问出来 |
+| `memory-backup` | 核心记忆离线备份到 E 盘（memories.json / user.md / identity.md），逐文件 sha256 校验。`--list` 看现状、`--dry` 只看不动。**触发信号：「备份记忆」「记忆备份」**。纯本地，绝不联网 |
+| `asr` | **本地语音转文字**（sherpa-onnx + SenseVoice-Small，离线免费不联网）。喂音频或视频都行，非 wav 自动用 ffmpeg 转 16k 单声道。`--json` 出时长/耗时/RTF。**触发信号：拿到视频音频但没有文字——讲解类视频的信息主要在语音里**，抽帧 OCR 只能读到画面上的字（2026-11-29 实测：83 秒视频 34 帧 OCR 出 315 行大部分是重复标题；ASR 一遍出 478 字完整口播）。判据：**先问「有没有声音」——有就先 ASR，没有再抽帧 OCR**。实测 RTF 0.044（84 秒音频解码 3.7 秒）。模型在 `tools/asr/sensevoice/` |
+| `npmchart` | npm 包下载量折线图：**每日 + 累计双图**，输出自包含 HTML（纯 SVG，无外部依赖，鼠标悬停看单日数值）。默认三个自研插件，也可传任意包名。`--days N` 看最近 N 天、`--out` 指定输出路径。**触发信号：用户问「这几个包有多少人下」「下载量怎么样」——先出图，不要口头报数字。** 判据：**永远按天拉曲线，不用「总数 ÷ 天数」**（会把「两个发布日占 75%、其余 16 天是 0」抹成「每天 78 次」，那是假的） |
+
+> **漏报记账**：`lab pre` 查不到历史时，会追加一行到 `自进化/prior-art-misses.jsonl`（时间 + 任务词 + hits=0）。这本账是「该不该上向量检索」的参考答案——攒够样本才发现漏的原因是「词对不上」还是「换了说法」。事后发现某次其实记过，就在那条加 `"actually": true`。| `quoteaudit` | 审计记忆里写「用户原话：「X」」的地方：X 要能在原始消息里找到，找不到就报。`--days N` 限定会话范围（默认 60）、`--limit N` 列几条。**只查记忆、不查我的回复**——回复侧的真错是「用户说：…」后面不带引号的转述，正则抓不到（2026-11-29 实测）；记忆侧错了会污染之后每个会话，所以当哨兵。**什么时候跑（2026-11-29 用户 m05099 定）**：①写了带「用户原话」的记忆之后跑一次；②一周一次兜底。**不挂进 `lab wrap` 本体**——记忆是低频变化，wrap 是每次收尾都跑，8.7 秒换来的新信息接近零，而且用户认我编的话是 0 秒。但「摘掉」不等于「靠我记得」：`dsh-memory` v0.6.23 起，写入含「用户原话 / 你说过 / 你原话 / 用户说过 / 他原话」的记忆时会落标记 `~/.dsh/memory/quote-dirty`，`lab wrap` 第⑨项只读这个文件（O(1)）：没有就 OK，有就 WARN 提示跑一次本命令；**核干净（找不到原文 0 条）时本命令自动删标记，有找不到的就不删、让 wrap 继续提醒**。触发信号：「我是不是编了你说的话」「引用核对」「刚写了一条带原话的记忆」「wrap 报引用审计 WARN」 |
+| `asset-snapshot` | 数每一类资产的文件数与体积，**两种比法**：①跟上次比（掉超 20% 或少了 20 个 → `[LOST]`）②跟文档声称的数量比（实际 < 声称 × 0.8 → `[GAP]`，**第一次跑就能抓到**）。`--update` 更新基线、`--json` 机器可读。**为什么有它（2026-11-29 真事故）**：维护流程的资产清单 11-26 就写了「表情包｜数量 + 索引一致性」，但「数量」那一栏从来没有命令去数——于是 `大肥鱼表情包\` 从 **715 张掉到 38 张（掉了 95%）**，流程一次没响，是我为了查另一件事顺手扫代码路径才发现的。教训：**判据写成没有主语的短语（「数量 + 一致性」）等于没写，必须带一条能直接敲的命令**。触发信号：「维护 / 盘点 / 整理资产」「某类东西好像少了」「搬家之后」「刚删过东西」 |
 | `tier` | **已知任务、想单独看档位和候选路线时** | 从任务描述里数规模、报档位，顺带推手边可能用得上的资产 |
 | `selfcheck` | 刚装/卸插件、刚给 lab 加子命令、刚改 profile、或隐约觉得"文档说的跟实际不一样" | 查文档里的子命令/路径/计数跟磁盘对不对得上 |
 | `fact` | **要说任何数字/版本号/文件大小/条目数/路径之前** | 验这句话里的数有没有出处 |
@@ -359,6 +406,7 @@ lab correction stats      # 按标签统计
 | `health` | **不靠惦记**——按事件累积自动该跑的时候 | 候选路线库体检：假域 / 空命中 / 高频低权，报告写 `架构文档\路线库体检报告.md`。闸门是 +10 次 `lab tier` 或 +100 行调用日志（增量不是日历）；`lab tier` 开头会自动提示有未读报告；`--force` 立即重跑 |
 | `route` | **要给候选路线库加路线/补触发词时** | `add` 一次写五元组 + words（AST 定位，不靠字符串锚点）；写前 py_compile + 载入校验、写后 `path_options` 读回，失败一个字不写；默认必须给 `--word`，确认现有词够用才 `--no-words`；`list` 看域/条数，`--dry` 预览 |
 | `onboard` | **刚装/刚同步完插件后**，想知道闭环还差哪步 | 自研插件闭环检查，三列自动判：在候选路线库吗 / `package.json` 有 description 吗 / 工具被调用过吗。按插件类型分别判：主动工具看调用数、被动（self-guard）看日志、纯展示（表情包/聊天背景）不判。`--no-calls` 跳过会话日志统计（快）；`--only <名>` 只看一个 |
+| `wrap` | **收尾说自己「做完了」之前**（2026-11-25 加） | 收尾一条龙**九项**检查：①今天有没有 `lab tier --used` 回写 ②同步七面齐不齐 ③知识库索引新不新鲜 ④`.tmp` 今天有没有漏清的文件（只提醒不阻断）⑤`git status` 未提交数 ⑥决策日志今天有没有新条目 ⑦纠正记录有没有记 ⑧想做清单还有几件（永远不判 FAIL，判了就成 KPI）⑨引用审计：只读 `quote-dirty` 标记（O(1)，不到 1ms），有新的引用声称才提示跑 `lab quoteaudit`（2026-11-29 加）。输出 `[OK]/[WARN]/[FAIL]` 表 + 每项「怎么补」+ 结论「还差 N 步」；**有 FAIL → 退出码 1，不能说明「做完了」**。治的是「收尾第④步连续漏两次」——靠记性不行，靠闸门。`lab commit` 管提交，`wrap` 管收尾，顺序是先 wrap 绿了再 commit |
 
 ### `lab route` —— 加路线 + 补触发词，一次做完（2026-11-18 加）
 
@@ -535,6 +583,22 @@ lab cost --official --no-reload  # 不刷新，只读页面当前渲染值（快
 
 **边界**：`--official` 读的是页面渲染出来的数（平台自己说「数据可能有 5 分钟延迟」），不是账单 API；页面没登录或没加载完时报 `[FAIL]` 退出 2/3，不会瞎猜。不开浏览器时仍只能用本地估算，看相对分布和趋势可信、看绝对值不可信。
 
+### `lab acheck`
+
+```bash
+lab acheck [--days 1] [--json]     # 扫会话原文，查 A 层痕迹
+py tools/lab/acheck.py --selftest  # 自测：必须红的红、必须绿的绿
+```
+
+**为什么是查错、不是查「我读没读」**：注入在 system prompt 里，读没读没有信号，不可观测；但违反规则会在会话原文里留下痕迹，那个可观测。2026-12-04 一整天里第 12 条（空转）、第 3 条（编造指令）、第 9 条（说「昨天」）都写在注入里、全被违反——说明**注入不产生遵守**。
+
+**两条能机械判定的**：
+
+- **第 9 条 钟点 → FAIL**：`TIME_WORDS`（昨天/前天/上周/上个月/去年…）出现且不满足豁免就算。豁免：①落在引号内（转述用户原话）②当场给了来源（「之前」「原文」「数据来源」等）③整句在讨论规则本身。
+- **第 8 条 引用 → WARN**：说了「用户说/他说/原话是」却没带 `mNNNNN` 消息号。只 WARN 是因为自然语言里「讨论规则」和「使用规则」几乎同形，误报压不下去。
+
+**边界**：只覆盖 2 条，其余 12 条管不到；误报无法根除；扫一天量约 5 秒。**它不是「A 层被遵守了」的证明**，只是「这些错今天没发生」的证据。
+
 ### `lab encoding` / `lab claims` / `lab config`
 
 ```bash
@@ -620,6 +684,119 @@ lab cdp tabs --port 9333              # 连别的调试端口
 `websocket-client`/`websockets`/`playwright`，而给一个公开仓库加一条 pip 依赖不值得。要点：
 握手要 `Sec-WebSocket-Key`（16 字节 base64）、**客户端发出的帧必须 mask**、长度 ≥126 走扩展字节、
 收到 ping 要回 pong、处理分片（FIN 位）。
+
+### `lab browser` —— 本机浏览器的统一入口（2026-11-25 加）
+
+`lab cdp` 已经能跟「已经开着的浏览器」说话，但「怎么把它开起来」「用哪个 profile
+（登录态）」「怎么取一段正文」这些事散在七八条手写命令里，每次都要重新拼参数。
+`lab browser` 把它们收成一组：
+
+```powershell
+lab browser open github              # 起 Edge，带 GitHub 登录态，CDP 9222
+lab browser open plain --url <URL>   # 起 Edge，干净 profile（9444）
+lab browser open douyin --headless   # 起 Chrome，抖音专用（9333）
+lab browser list                     # 现在开着哪些（profile / 端口 / pid / 死活）
+lab browser text                     # 当前页正文（自动跳过内部页）
+lab browser text --selector "#main"  # 只取某一块
+lab browser wait "#app_totp" --timeout 20
+lab browser fill "#login_field" "u"  # 填表（派发 input/change 事件）
+lab browser click "#submit"
+lab browser close github             # 或 close all
+```
+
+**三个 profile**：`github`（`~/.dsh\browsers\github`，登录态在里面）、
+`douyin`（Chrome）、`plain`（干净）。状态记在 `...\browsers\instances.json`。
+
+**两个设计决定**：
+1. `open` 用 `DETACHED_PROCESS` 脱离 DSH 进程树——DSH 重启/关闭不会带走浏览器；
+2. `text` / `wait` / `click` 默认**跳过 `edge://` `chrome://` `about:` 内部页**——不跳的话
+   你会取到 `edge://sync-confirmation-dialog/` 的「正在同步你的浏览数据」而不是目标页面
+   （2026-11-25 实测踩到）。
+
+**没指定 `--profile` / `--port` 时**：自动用 `instances.json` 里最近启动、且端口还活着的
+那一个（不然死磕 9222 会连到空气上）。
+
+**实现**：`browser.py`（约 340 行，纯标准库 + 复用 `cdp.py` 的 WS / list_pages / do_eval）。
+
+### `lab fetch` —— 抓网页（`web_fetch` 超时/被拦/要精确取正文时用它）（2026-11-20 加）
+
+```powershell
+lab fetch https://example.com                          # 原始 HTML
+lab fetch https://example.com --text                   # 纯文本（get_all_text）
+lab fetch https://example.com --md                     # 转 markdown（省 token：python.org 49K HTML → 12K md）
+lab fetch https://example.com --css "article"          # 只取 CSS 匹配到的正文
+lab fetch https://example.com --css "h1" --max-chars 100   # 截断
+lab fetch https://example.com --stealth                # 走 Playwright（能执行 JS；**不能过反爬**，见下表）
+```
+
+**什么时候用它**（不是替代 `web_fetch`，是它的备用）：`web_fetch` **超时** / **403** / **被反爬拦**、
+或要**精确取正文**（别把 460 KB 整页 HTML 塞进上下文）、或要 **markdown** 省 token。
+**不用它**：普通一次 GET 就够的（多一层进程不划算）；要**登录态**的（用 `lab cdp`）。
+
+**底层是 Scrapling 0.5.1**（`D:\work\tools\scrapling-venv`，独立 venv——**不在 `进阶-20261029\.venv`、
+也不在 DSH runtime 里**）。它是**子进程**调 worker（`_scrapling_worker.py`，走 argv 传参不用 `-c`，
+避开 Windows 引号坑），worker 输出一行 JSON 回来。
+
+**两个 API 坑（写死在 fetch.py 里绕过了）**：
+- **`r.text` 恒为空**——`Response` 继承自 `Selector`，`text` 是「元素自身文本」不是正文；
+  要 HTML 用 `r.html_content`、要字节用 `r.body`、要纯文本用 `r.get_all_text()`。
+- **`r.css(sel)` 返回列表**（`TextHandlers`），不是单个元素——`get_all_text()` 得逐个调。
+- 另：**`markdown()` 需要 `pip install "scrapling[rag]"`**（已装 `markdownify-1.2.4` + `patchright` + `playwright`）。
+
+**`--stealth` 的三个坑（2026-11-20 一次全踩，都修在代码里了，但你要知道它为什么慢/为什么可能失败）**：
+1. **`StealthyFetcher` 没有 `.get()`**——`Fetcher` 是 `get/post/put/delete`，`StealthyFetcher` **只有 `fetch` / `async_fetch`**。写错方法名直接 `AttributeError`（`_scrapling_worker.py:43-50` 已分支处理）。
+2. **Playwright 要往 `%TEMP%` mkdtemp，而 `pwsh` 沙箱不允许写 `C:\Users\...\AppData\Local\Temp\`** → `EPERM: operation not permitted, mkdtemp 'playwright-artifacts-XXXXXX'`。`fetch.py` 的 `_run()` 已把子进程 `TEMP`/`TMP`/`TMPDIR` 全指到 `D:\work\.tmp`。
+3. **chromium 不是自带装的**——第一次跑会报 `Executable doesn't exist at ...\ms-playwright\chromium-1248\chrome-win64\chrome.exe`。装它要**同时**设 `PLAYWRIGHT_BROWSERS_PATH`（装 E 盘守铁律）**和** `TEMP`（否则装的时候也 EPERM）：
+   ```powershell
+   $env:PLAYWRIGHT_BROWSERS_PATH = "D:\work\.cache\ms-playwright"
+   $env:TEMP = "D:\work\.tmp"; $env:TMP = "D:\work\.tmp"
+   & "D:\work\tools\scrapling-venv\Scripts\python.exe" -m patchright install chromium
+   ```
+
+**已知边界**：`Fetcher`（纯 HTTP + TLS 指纹伪造 + 3 次重试）抓 **SPA / 客户端渲染**的页面拿不到正文
+（实测 `github.com/git/git` 462 KB HTML 里 `css('h1')` 返回 0 个元素）。
+`--stealth`（Playwright）**能执行 JS，但过不了反爬**——2026-11-20 装了 717.8 MB 的 chromium 之后才确认：
+四个反爬站（知乎 / 小红书 / 微博 / g2.com）**一个都没拿到正文**，两个静态对照站内容和 `Fetcher` 一样但慢 8~90 倍。
+`nowsecure.nl` 那次对照**也没能证明它比 `web_fetch` 强**（同一站 `web_fetch` 也 200，说明该站没开挑战）——
+它的价值在**可控**（超时/重试/CSS 精确取/markdown），不在「能突破所有反爬」。
+
+**12 个站的实测画像（2026-11-20，`get_all_text()` 字符数）——先查这张表再决定用哪条路，别每次重新试**：
+
+| 站 | `Fetcher`（不装浏览器） | `--stealth`（Playwright） | 判断 |
+|---|---|---|---|
+| pypi 项目页 | **28,249** / 0.5s | **27,133** / **44.8s** | `Fetcher`（一样的内容，**快 90 倍**） |
+| MDN 文档 | **16,003** / 0.4s | **15,693** / 3.3s | `Fetcher`（**快 8 倍**） |
+| GitHub 仓库页 | 9,039 / 3.6s | 未测 | `Fetcher` |
+| Python 官网 | 6,921 / 0.8s | 未测 | `Fetcher` |
+| GitHub raw | 3,637 / 52.6s（慢但成了） | 未测 | `Fetcher` |
+| 哈工大官网 | 3,079 / 0.9s | 未测 | `Fetcher` |
+| 豆瓣电影 | 2,177 / 0.6s | 未测 | `Fetcher` |
+| **知乎** | HTML **45,075** 但文本只提 **483** | **534**（登录页） | **两条都不行** → `lab cdp` |
+| **小红书** | 1,064（壳） | **1,885**（壳） | **两条都不行** → `lab cdp` |
+| **B站热门** | **0** | **2,588**（部分） | `--stealth` 稍好，但也不全 |
+| **微博** | **19** | **≈0** | **两条都不行** → `lab cdp`（要登录态） |
+| **g2.com** | 403 Turnstile | **403**（6 字符） | **两条都不行** → 放弃或换源 |
+
+**判据（一句话）**：**`get_all_text()` 拿到 2,000 字符以上才是真拿到了正文；1,000 以下基本是骨架壳**——这时别调参数，直接换路。
+
+**最重要的一条实测结论（2026-11-20，装了 717.8 MB 的 chromium 之后才确认）**：
+**`--stealth` 解决的是「执行 JavaScript」，不是「突破反爬」。** 四个反爬站（知乎/小红书/微博/g2）**装上 Playwright 之后一个都没拿到正文**：
+- 知乎、小红书、微博卡在**「要登录态」**——内容登录后才出现，不是 JS 没执行；
+- g2.com 的 Cloudflare Turnstile 认的是**行为轨迹 + IP 信誉 + Cookie 历史**，裸 Playwright 一次访问的特征**比真人更可疑**；
+- 对照的两个静态站（MDN / pypi）`--stealth` 内容和 `Fetcher` **几乎一样**，但**慢 8~90 倍**。
+
+**所以四类站该怎么走**：
+
+| 站的类型 | 用什么 | 理由 |
+|---|---|---|
+| 静态 HTML / 文档 / 博客 / API | `Fetcher`（`lab fetch` 默认） | 0.4-3.6s，有 TLS 指纹 + 3 次重试 |
+| 需要 JS 渲染、但**没有反爬** | `--stealth` | Playwright 真渲染，MDN 类站验证过 |
+| **需要登录态**（知乎/小红书/微博/私域后台） | `lab cdp`（连你自己开着的 Chrome） | 你有登录态，浏览器里就是真的 |
+| **Cloudflare Turnstile / 强反爬**（g2 等） | **放弃**，换源或找官方 API | 装浏览器也过不去，别再花时间 |
+
+**知乎那一行是个陷阱**：HTML 有 45 KB 看着像有内容，但 `css('h1')`/`css('h2')`/`css('article')` 命中数全是 **0**，真正能提的只有 `main` 的 483 字符。**判断「抓没抓到」要看提取后的文本长度，不要看 HTML 长度。**
+
+**另一个陷阱（我自己踩的）**：`--max-chars 40` 会把输出里的 `length` 字段一起截断（`length` 变成 `40 + "…[已截断，原 N 字符]"` 的长度），**真实长度只能看 `…[已截断，原 N 字符]` 里的 N**。
 
 **边界（写在 docstring 里，不靠自觉）**：只操作 `type=page` 的标签；不扫浏览历史、不读 cookie/localStorage；
 有登录态的页面只在被明确要求的那一刻动。`click` 走 DOM 的 `element.click()`（事件会冒泡，React 的 onClick 也吃得到），
@@ -796,7 +973,7 @@ lab blender run 实验\blender-demo\lamp.py   # 跑自己的建模脚本（--tim
 
 **三个坑**：
 1. Blender 的 stdout 是 **UTF-8**，`subprocess.run(text=True)` 默认按系统 **GBK** 解码
-   → 中文路径全变 `E:\DS鍏�浣滃尯`，产物检测报「不存在」。必须显式 `encoding="utf-8"`。
+   → 中文路径全变一串乱码字符（如 CP936 把 UTF-8 字节拆成两个汉字），产物检测报「不存在」。必须显式 `encoding="utf-8"`。
 2. **倒角 modifier 要 `modifier_apply`** 才导出得出去，否则 GLB 里没有倒角；
    `obj.scale = (...)` 之后要 `transform_apply(scale=True)`。
 3. 相机对准目标用 **`TRACK_TO` 约束**，别手调 `rotation_euler`（试错成本高，

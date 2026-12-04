@@ -85,7 +85,8 @@ def collect() -> tuple[Counter[str], int]:
     return counter, sessions
 
 
-LAB_CALLS = Path.home() / ".dsh" / "lab-calls.log"
+LAB_CALLS = Path(r"E:/DS公作区/.lab-calls.log")
+LEGACY_LAB_CALLS = Path.home() / ".dsh" / "lab-calls.log"
 LAB_PY = Path(__file__).with_name("lab.py")
 
 
@@ -103,12 +104,17 @@ def lab_commands() -> list[str]:
 
 
 def lab_call_stats() -> tuple[Counter[str], str, str]:
-    """读 ~/.dsh/lab-calls.log：每个子命令被调了几次、从哪天记到哪天。"""
+    """读 lab-calls.log：每个子命令被调了几次、从哪天记到哪天。
+
+    主路径是工作区根目录（2026-11-26 迁过去，原因见 lab.py 的 CALL_LOG 注释）；
+    新文件还没有时回退读旧的 ~/.dsh/lab-calls.log，迁移前后都不丢数据。
+    """
     counter: Counter[str] = Counter()
     first = last = ""
-    if not LAB_CALLS.exists():
+    path = LAB_CALLS if LAB_CALLS.exists() else LEGACY_LAB_CALLS
+    if not path.exists():
         return counter, first, last
-    for line in LAB_CALLS.read_text(encoding="utf-8", errors="replace").split("\n"):
+    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
         if not line.strip():
             continue
         try:

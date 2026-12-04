@@ -29,9 +29,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+import warnings as _warnings
+
+# 2026-11-23：下面 `ast.parse(被审计文件内容)` 会把**那些文件里**的无效转义
+# （如 Windows 路径写成 "E:\DS..."）当作 SyntaxWarning 打到 stderr，
+# 看起来像我脚本自己的错。审计只关心 AST 形状，不关心它们的字符串警告。
+_warnings.filterwarnings("ignore", category=SyntaxWarning)
+
 ROOT = Path(r"D:\work")
 MEMORY = Path(os.path.expandvars(r"%USERPROFILE%\.dsh\memory\memories.json"))
-KB_DIR = ROOT / "学习计划" / "01-编程" / "知识库"
+# 2026-11-23 修死路径：编程知识库已在 2026-11-21 归并到 知识库/05-编程
+KB_DIR = ROOT / "知识库" / "05-编程"
 KB_INDEX = KB_DIR / ".kb-index.json"
 OUT_DIR = ROOT / "自进化" / "audit"
 
@@ -40,9 +48,25 @@ EXCLUDE_DIRS = {
     ".git", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".dsh",
     "备份", "Open Design", "models", ".data",
     "_asar_out", "_safe-mutate-backup", "edge-bill-profile",
+    # 2026-11-23 加：这些是几 GB 的工具/模型/仓库目录，扫了没意义且让审计从 ~20 秒涨到 5 分钟+
+    "i23d", "repos", "ComfyUI", "scrapling-venv", "ocr-venv312", "lora-venv",
+    "sd-scripts", ".tmp", "pip-", "chrome-cdp-douyin", "rainy-store",
 }
 # 这些目录里只有第三方/打包产物，扫了没意义还慢
 EXCLUDE_PATHS = {"备份", "Open Design", "cache", "进阶-20261029\\.venv"}
+
+# 2026-11-23：SSOT 审计只扫这些目录（白名单），不再从 ROOT 全盘 walk。
+# 理由见 walk_files() 的 docstring：工具/模型/仓库目录几万文件，把 300 秒超时打满。
+SCAN_ROOTS: list[Path] = [
+    ROOT / "知识库",
+    ROOT / "自进化",
+    ROOT / "兴趣",
+    ROOT / "故事",
+    ROOT / "tools" / "lab",
+    ROOT / "进阶-20261029",
+    ROOT / "Self-Opt",
+    ROOT / "实验",
+] + sorted(p for p in ROOT.glob("dsh-*") if p.is_dir())
 
 # 死代码扫描要跳过测试/夹具/生成物：pytest 按命名约定收集，不是"被引用"
 DEAD_CODE_SKIP_PARTS = {"tests", "test", "skeletons", "_asar_out", "_safe-mutate-backup",
@@ -51,31 +75,55 @@ DEAD_CODE_SKIP_PREFIX = ("Test", "test_", "_")
 
 STDLIB = set(sys.stdlib_module_names) | {"__future__"}
 
+# 2026-11-23：Blender 内置模块。它们只存在于 Blender 的 python 里，装 pip 包解决不了，
+# 不算「未声明的第三方依赖」——否则扫一遍 tools/ 就刷出 40+ 条噪音。
+BLENDER_BUILTIN = {
+    "bpy", "bmesh", "mathutils", "blf", "gpu", "aud", "bgl", "idprop",
+    "bl_math", "bl_i18n_settings_override", "bl_previews_utils", "bl_app_template_utils",
+    "_bpy", "_bpy_hydra", "_bpy_path", "_cycles", "_freestyle", "oslquery",
+    "OpenImageIO", "_opencolorio",
+}
+
 
 # --------------------------------------------------------------------------- #
 # 基础设施
 # --------------------------------------------------------------------------- #
 def walk_files(exts: Iterable[str], limit_bytes: int = 2_000_000) -> Iterable[Path]:
-    """遍历工作区里的文本文件（跳过重量级目录）。"""
+    """遍历工作区里的文本文件（白名单目录 + 剪掉重量级子目录）。
+
+    2026-11-23 改：原来从 ROOT 全盘 os.walk，会走 tools/git(9.6K 文件)、
+    tools/blender(6.1K)、i23d(33K)、repos(23K)…，逐个 stat+读内容要几分钟，
+    env_doctor only=ssot 的 300 秒超时直接报 FAIL。SSOT 审计关心的是
+    「文档说的 vs 代码真值」，工具二进制目录不在其中，所以改白名单。
+    """
     exts = tuple(exts)
-    for dirpath, dirnames, filenames in os.walk(ROOT):
-        rel = os.path.relpath(dirpath, ROOT)
-        if rel == ".":
-            rel = ""
-        dirnames[:] = [
-            d for d in dirnames
-            if d not in EXCLUDE_DIRS and os.path.join(rel, d) not in EXCLUDE_PATHS
-        ]
-        for fn in filenames:
-            if not fn.endswith(exts):
+
+    def _walk(base: Path, max_depth: int) -> Iterable[Path]:
+        for dirpath, dirnames, filenames in os.walk(base):
+            rel = os.path.relpath(dirpath, base)
+            depth = 0 if rel == "." else rel.count(os.sep) + 1
+            if depth > max_depth:
+                dirnames[:] = []
                 continue
-            p = Path(dirpath) / fn
-            try:
-                if p.stat().st_size > limit_bytes:
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in EXCLUDE_DIRS and os.path.join(rel, d) not in EXCLUDE_PATHS
+            ]
+            for fn in filenames:
+                if not fn.endswith(exts):
                     continue
-            except OSError:
-                continue
-            yield p
+                p = Path(dirpath) / fn
+                try:
+                    if p.stat().st_size > limit_bytes:
+                        continue
+                except OSError:
+                    continue
+                yield p
+
+    yield from _walk(ROOT, 0)            # 根目录只扫一层
+    for base in SCAN_ROOTS:
+        if base != ROOT and base.exists():
+            yield from _walk(base, 99)   # 白名单子目录递归
 
 
 def read_text(p: Path) -> str:
@@ -211,6 +259,13 @@ HISTORY_MARKERS = re.compile(r"实测|历史|演进|当时|旧值|此前|曾经|
 # 上下文里出现这些词的路径，是"将来才会存在"的前向引用（回滚目标、待生成目录），不算死链
 FORWARD_MARKERS = re.compile(r"回滚|还原|待生成|之后才|会生成|还没建|尚未创建|前向|等.{0,6}跑完")
 
+# 死链专用：这些词说明路径是「当时的事实」而非当前该能打开的链接
+# （2026-11-23 加：救回手册/README 里的旧安装目录、应急包、备份文件被当死链报了 6 处）
+DEADLINK_HISTORY = re.compile(
+    r"旧版|留档|备份|归档|当时|曾经|历史|已生成|应急包|已删|已移|旧安装|更旧的|原路径"
+    r"|若以后|如果要|如果将来|假设|假想|举例|示例|乱码"
+)
+
 
 def _claim_is_current(body: str, start: int, end: int, src: str) -> bool:
     if not is_current_state(src):
@@ -234,7 +289,12 @@ def check_params(corpus: list[tuple[str, str]]) -> list[dict[str, Any]]:
                     continue
                 for m in re.finditer(spec.text_regex, body):
                     grp = 1 if m.re.groups >= 1 else 0
-                    claims.append({"source": src, "claim": m.group(grp),
+                    val = m.group(grp)
+                    # 2026-12-01：排除年份被当成参数值（"4/5 摘要行（2026-11-23）" 会抓出 2026）。
+                    # 判据：捕获值是 20xx 且后面紧跟 "-" 或 "年"，那是日期不是数值。
+                    if re.fullmatch(r"20\d{2}", val) and body[m.end():m.end() + 1] in ("-", "年"):
+                        continue
+                    claims.append({"source": src, "claim": val,
                                    "current": _claim_is_current(body, m.start(), m.end(), src)})
         finding: dict[str, Any] = {
             "param": spec.name,
@@ -309,7 +369,7 @@ PROJECT_ROOTS = [
     ROOT / "底座实战",
     ROOT / "学习计划" / "01-编程",
     ROOT / "自进化",
-    ROOT / "tools",
+    ROOT / "tools" / "lab",   # 2026-11-23：原为 tools 整个，会扫到 blender 的 1500+ 个 bpy 脚本
 ]
 
 
@@ -385,22 +445,32 @@ def python_imports(path: Path) -> set[str]:
     return mods
 
 
+def _iter_python_files(root: Path) -> Iterable[Path]:
+    """遍历 .py 时剪掉 EXCLUDE_DIRS 子树。
+
+    2026-11-23：原来用 rglob("*.py") 再过滤，rglob 本身仍要 walk 进 venv/模型目录，
+    tools（9.1G）一个根就够跑几分钟。改成 os.walk 剪枝，行为不变但快一个量级。
+    """
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS]
+        for name in filenames:
+            if name.endswith(".py"):
+                yield Path(dirpath) / name
+
+
 def check_deps() -> dict[str, Any]:
     out: dict[str, Any] = {"projects": [], "undeclared": []}
     for project in PROJECT_ROOTS:
         if not project.exists():
             continue
-        py_files = [
-            p for p in project.rglob("*.py")
-            if not any(part in EXCLUDE_DIRS for part in p.parts)
-        ]
+        py_files = list(_iter_python_files(project))
         if not py_files:
             continue
         used: dict[str, set[str]] = {}
         for p in py_files:
             for mod in python_imports(p):
                 used.setdefault(mod, set()).add(str(p.relative_to(ROOT)))
-        third = {m: v for m, v in used.items() if m not in STDLIB}
+        third = {m: v for m, v in used.items() if m not in STDLIB and m not in BLENDER_BUILTIN}
         # 本地模块：项目里任何含 __init__.py 的包目录名 + 顶层 .py 文件名 + 一级子目录
         local = {p.stem for p in py_files} | {
             d.name for d in project.iterdir() if d.is_dir()
@@ -524,6 +594,9 @@ def check_dead_links() -> dict[str, Any]:
         src = str(p.relative_to(ROOT))
         if src.startswith("自进化\\audit"):     # 报告自身含被抓取的原文路径，扫它只会自我复制
             continue
+        # 2026-11-26 加：_browser-eval 是第三方插件包解压目录，里面的 README 链接不归我维护
+        if "_browser-eval" in src:
+            continue
         # 只有"当前态"文档（记忆/SKILL/规则/README/架构/救回手册）的死链才算真腐化；
         # 学习笔记、周报、日志里写的是"当时的环境"，记的是历史事实，不该被要求跟着改。
         is_current = is_current_state(src)
@@ -533,6 +606,11 @@ def check_dead_links() -> dict[str, Any]:
             # 前向引用：回滚目标 / 待生成目录。它在"现在"当然不存在，但写它是有意的。
             if at >= 0 and FORWARD_MARKERS.search(body[max(0, at - 120): at + 120]):
                 skipped_forward += 1
+                return
+            # 2026-11-23：历史上下文里的路径是「当时的事实」（旧版安装目录、已生成的应急包、
+            # 备份文件），不是当前该能打开的链接。判据看 ±150 字符里的历史词。
+            if at >= 0 and DEADLINK_HISTORY.search(body[max(0, at - 150): at + 150]):
+                skipped_context += 1
                 return
             if not is_current:
                 skipped_context += 1

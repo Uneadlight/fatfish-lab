@@ -89,7 +89,7 @@ TIER_PICKS = Path(r'D:\work\架构文档\路线库配套\选路记录.jsonl')
 # 值的格式：(说明, 相对 D:\work 的路径 或 None)，None 表示用命令现查。
 _KNOWLEDGE = {
     "编码 / 乱码": (
-        ("速查表 15 条最痛坑（第 ① ② 条就是编码/BOM）", "学习计划/01-编程/知识库/00-速查表.md"),
+        ("速查表 15 条最痛坑（第 ① ② 条就是编码/BOM）", "知识库/05-编程/00-速查表.md"),
         ("`lab encoding --list` 的已知坑表", None),
     ),
     "排查 / 长日志归因": (
@@ -118,7 +118,7 @@ _KNOWLEDGE = {
         ("API 计费时段：四个价档边界 9/12/14/18 点", "自进化/API计费时段.md"),
     ),
     "写代码 / 改代码": (
-        ("知识库 INDEX：踩过的坑、速查表、读码笔记入口", "学习计划/01-编程/知识库/INDEX.md"),
+        ("知识库 INDEX：踩过的坑、速查表、读码笔记入口", "知识库/05-编程/INDEX.md"),
         ("学习路线图：第 3 批工程实践 / 第 4 批综合项目待开始", "学习计划/01-编程/学习路线图.md"),
     ),
     "找资料 / 调研": (
@@ -135,10 +135,10 @@ _KNOWLEDGE = {
     ),
     "测试 / 回归 / 交付验收": (
         ("`_mutation_check.py`：回滚验证模板——把修复注释掉，对应测试必须变红才算真测试", "tools/lab/tests/_mutation_check.py"),
-        ("速查表 ⑬⑮：断言别凭印象数、改前备份改后独立验证", "学习计划/01-编程/知识库/00-速查表.md"),
+        ("速查表 ⑬⑮：断言别凭印象数、改前备份改后独立验证", "知识库/05-编程/00-速查表.md"),
     ),
     "写文档 / 报告 / 笔记": (
-        ("知识库 INDEX：踩过的坑、速查表、读码笔记的入口", "学习计划/01-编程/知识库/INDEX.md"),
+        ("知识库 INDEX：踩过的坑、速查表、读码笔记的入口", "知识库/05-编程/INDEX.md"),
     ),
     "会话检索 / 找以前的对话": (
         ("`session_grep.py`：zstd 必须 stream_reader 流式解（decompress 只处理单帧，会读出 193 B 假象）；--raw 是绕过索引的基准线", "tools/lab/session_grep.py"),
@@ -181,7 +181,7 @@ _KNOWLEDGE = {
     ),
     "下载 / 网络 / 换源": (
         ("`lab nettest` 现测各源（GitHub / npmmirror / 官方站）的吞吐再决定", None),
-        ("没有静态文档，但铁律在速查表：先测三个源再下载", "学习计划/01-编程/知识库/00-速查表.md"),
+        ("没有静态文档，但铁律在速查表：先测三个源再下载", "知识库/05-编程/00-速查表.md"),
     ),
     "开源社区协作": (
         ("第 27 域 2026-11-08 新加（起因：用户 m15707 让我进 GitHub 开源社区，"
@@ -231,6 +231,91 @@ NON_ROUTE_ASSETS = [
     ("dsh-context", "展示", "回答「现在装了多少」，不回答「该走哪条路」"),
     ("dsh-fail-guard", "守卫", "连续失败才停手，是行为约束不是可选路线；和 dsh-self-guard 同类（后者在 20 域）"),
 ]
+# ── 插件名 ↔ 路线库匹配（唯一来源，2026-11-25 立）────────────────────────────
+# 起因：onboard.py 和 selfcheck.py 各自维护一份「插件在路线库里叫什么」，24 条 vs 2 条，
+# 不同步；而 sync.py 又单独用整串匹配 subject。三处各写各的，同一个 bug 修了三次。
+# 判据：**同一个概念只许有一个定义处，别处只能是它的影子**（同 NON_ROUTE_ASSETS 的教训）。
+# 现在：路线库匹配只认这张表 + plugin_route_keys()；调用次数匹配仍归 onboard.py 自己的
+# CALL_ALIASES——两者语义不同（前者查「能力词在不在路线库」，后者查「工具名被没被调」）。
+PLUGIN_ROUTE_ALIASES = {
+    # 基础：包名去掉 dsh- 后换下划线（plugin_route_keys 会自动生成，这里只列额外的）
+    "dsh-memory": ("memory", "recall"),
+    "dsh-env-doctor": ("env_doctor", "envdoctor"),
+    "dsh-evolve": ("evolve",),
+    "dsh-vision": ("vision",),
+    # 合并自 selfcheck.py 的 PLUGIN_ALIASES：它的产物是 SKILL.md，不是包名
+    "dsh-workflow-skill": ("skill", "workflow", "SKILL.md", "规则触发"),
+    "dsh-worktree-tool": ("worktree", "worktree_create", "worktree_list"),
+    "dsh-self-guard": ("self_guard", "selfguard"),
+    "dsh-stickers": ("sticker", "meme"),
+    "dsh-chat-background": ("chat_background", "background"),
+    "dsh-session-delete": ("session_delete", "delete_session"),
+    # 2026-11-25 补：toolknit 是 MCP 工具集，包名带 mcp，默认规则命中不了
+    "dsh-mcp-toolknit": ("toolknit", "mcp_toolknit"),
+    # 下面这些的路线库词是功能词，不是包名
+    "billion-context": ("compress", "acp_", "bili", "上下文压缩"),
+    "cc-safety-net": ("cc-safety-net", "explain", "安全网"),
+    "bridge": ("dsh-pet", "桌宠", "pet"),
+    "archify-dsh": ("archify", "架构图"),
+    "dsh-community": ("community", "插件市场"),
+    "dsh-fail-guard": ("fail_guard", "熔断"),
+    "dsh-context": ("上下文洞察", "dsh-context"),
+    "dsh-startup-screen": ("startup", "启动动画"),
+    "dshmarket": ("plugin_market", "插件市场"),
+    "dsh-experimental-forge-bundle": ("forge", "create_worktree", "变更请求"),
+    "dsh-subagent-claude-code": ("subagent", "子智能体"),
+    "dsh-pocket": ("pocket", "手机"),
+    "dsh-ops": ("ops_", "ops_bash"),
+    # 纯配置 bundle，挂的是 agent-desktop 的 MCP；能力已在「桌面 / 浏览器操作」域
+    "dsh-mcp-agent-desktop": ("mcp__desk__", "agent-desktop", "desktop_"),
+}
+
+# 包名里可剥掉的通用前缀：剥完还能代表同一件事（mcp 只是传输方式，不是身份）
+_PLUGIN_STRIP_PREFIXES = ("dsh-plugin-", "dsh-mcp-", "dsh-", "mcp-", "plugin-")
+
+# 别名表本身的源码段（匹配路线库时必须剥掉，否则别名自己就算命中）
+ALIAS_BLOCK_RE = re.compile(r"^PLUGIN_ROUTE_ALIASES\s*=\s*\{.*?^}", re.S | re.M)
+
+
+def plugin_route_keys(short: str) -> tuple[str, ...]:
+    """插件短名 → 它在路线库文本里可能出现的所有形态（去重保序）。
+
+    覆盖四种写法：①包短名 ②剥掉通用前缀 ③短横线换下划线 ④手工别名表。
+    只用于**路线库匹配**；调用次数匹配要的是工具名前缀，语义不同，别混用。
+    """
+    short = (short or "").split("/")[-1].strip()
+    if not short:
+        return ()
+    keys = [short, short.replace("-", "_")]
+    for pfx in _PLUGIN_STRIP_PREFIXES:
+        if short.startswith(pfx) and len(short) > len(pfx):
+            rest = short[len(pfx):]
+            keys += [rest, rest.replace("-", "_")]
+    keys += list(PLUGIN_ROUTE_ALIASES.get(short, ()))
+    out = []
+    for k in keys:
+        if k and k not in out:
+            out.append(k)
+    return tuple(out)
+
+
+def plugin_in_route_lib(short: str, tier_text: str) -> bool:
+    """这道判据的唯一实现：插件在路线库文本里有没有位置。
+
+    **必须剥掉别名表本身**——路线库文本就是 tier.py 全文，别名表也在里面，
+    不剥的话「别名写什么都能命中自己」，等于没检查（2026-11-25 mutation 测试抓到的）。
+    """
+    if not tier_text:
+        return False
+    text = ALIAS_BLOCK_RE.sub("", tier_text)
+    return any(k in text for k in plugin_route_keys(short))
+
+
+def strip_alias_block(text: str) -> str:
+    """把 PLUGIN_ROUTE_ALIASES 整段剥掉（测试和 plugin_in_route_lib 共用）。"""
+    return ALIAS_BLOCK_RE.sub("", text or "")
+
+
 REPORT = Path(r"D:\work\架构文档\路线库体检报告.md")
 HINT_WINDOW_S = 12 * 3600
 def health_hint() -> None:
@@ -438,6 +523,47 @@ def _chain_cmd(a) -> int:
     return 1
 
 
+def _parse_kind(text: str) -> tuple[str, str]:
+    """把 `[成]` / `[败]` / `[意外]` 前缀拆出来，返回 (kind, 正文)。
+
+    2026-11-20 加：`--note` 的收录标准从「只有意外才写」改成「每次都记结果」，
+    前缀就是这个改动的载体——`[成]`/`[败]` 是常规记录，`[意外]` 才值得展开。
+    **没前缀照样收（kind 空）**，免得历史记录和手写习惯被当成非法输入。
+    """
+    body = (text or "").strip()
+    for k in ("成", "败", "意外"):
+        if body.startswith(f"[{k}]"):
+            return k, body[len(k) + 2:].strip()
+    return "", body
+
+
+def _routes_with_repeated_failures(threshold: int = 2, limit: int = 3) -> list[tuple[str, int]]:
+    """被记 [败] ≥ threshold 次的路线——它们该被改或该删。
+
+    2026-11-20 加。原来 `选路记录.jsonl` 只被 `route_health.py --notes` 拿去生成 md，
+    生成完没人看；这个函数让「读记录」变成「被记录推着走」——记下一次新的 [败] 时当场提示。
+    """
+    counts: dict[str, int] = {}
+    try:
+        for line in TIER_PICKS.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if rec.get("kind") != "败":
+                continue
+            used = str(rec.get("used") or "").strip()
+            if used:
+                counts[used] = counts.get(used, 0) + 1
+    except Exception:  # noqa: BLE001
+        return []
+    return sorted(((k, v) for k, v in counts.items() if v >= threshold),
+                  key=lambda x: -x[1])[:limit]
+
+
 def main() -> int:
     # Windows 默认 GBK 控制台：`lab tier` 输出里的 ⚠️ 之类字符会直接崩
     # （2026-11-11 实测 UnicodeEncodeError: 'gbk' codec can't encode '\u26a0'
@@ -458,8 +584,18 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     ap.add_argument("--used", default="", metavar="域/代号",
                     help="事后回写：这次实际选了哪条路线（如 3D/P 或 P），只追加一行到 tier-picks.jsonl")
-    ap.add_argument("--note", default="", metavar="一句心得",
-                    help="配合 --used：这条路让我意外的地方（好在哪/坑在哪）。只在意外时写，不用每次")
+    ap.add_argument("--check", default="", metavar="判据",
+                    help="配合 --used：这次改动完成后怎么判断它成了（写成数字或命令；写不出数字就写命令）")
+    ap.add_argument("--note", default="", metavar="[成]/[败]/[意外] 一句",
+                    help="配合 --used：这次走它的**结果**。前缀三选一——[成] 按它做成了 / "
+                         "[败] 走到一半发现不对 / [意外] 结果和我预估的差很远（这种才值得展开写）。"
+                         "2026-11-20 改：原来只说「意外时才写」，导致 95% 的选路事后没有任何"
+                         "结果记录，用得最顺的路线反而永远没数据")
+    ap.add_argument("--unused", default="", metavar="域/代号",
+                    help="该用没用：命中了这条路线但我没走它。比 --used 更有信息量——"
+                         "它直接暴露「触发词没命中 / 我没想起它 / 我看不懂它」")
+    ap.add_argument("--why", default="", metavar="一句",
+                    help="配合 --unused：为什么没用（没想到 / 看不懂 / 觉得不合适 / 平台不支持）")
     # 经验链回写（2026-11-13）：链只有过了证据闸门才能进库——账本我手写，
     # 而我有「把打算写成已完成」的案底（mem_mw24413n），所以自述不收，让 git/磁盘替我验。
     ap.add_argument("--chain", choices=["record", "deviate"],
@@ -473,21 +609,74 @@ def main() -> int:
     ap.add_argument("--chain-file", default="", help="证据②：磁盘上真实存在的证据文件路径")
     ap.add_argument("--chain-reason", default="", help="deviate 时写清这次的替代组装好在哪")
     a = ap.parse_args()
-    if a.used or a.note:
+    if a.used or a.note or a.unused:
         # 一次只写一行，除格式外的校验一概不做——回写口越蠢越不会坏。
         try:
-            rec = {
-                "at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-                "event": ("pick" if a.used.strip() else "review"),
-                "sessionId": os.environ.get("DSH_SESSION_ID", ""),
-                "used": a.used.strip(),
-                "note": (a.note or "").strip()[:200],
-                "task": (a.task or "")[:80],
-            }
+            if a.unused.strip():
+                # 「该用没用」：不记结果，记「为什么没走它」。
+                rec = {
+                    "at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                    "event": "unused",
+                    "sessionId": os.environ.get("DSH_SESSION_ID", ""),
+                    "used": a.unused.strip(),
+                    "why": (a.why or "").strip()[:200],
+                    "task": (a.task or "")[:80],
+                }
+            else:
+                # note 前缀 [成]/[败]/[意外]。没前缀的旧写法照样收（kind 留空），
+                # 免得历史记录被当成非法输入。
+                kind, body = _parse_kind(a.note)
+                rec = {
+                    "at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                    "event": ("pick" if a.used.strip() else "review"),
+                    "sessionId": os.environ.get("DSH_SESSION_ID", ""),
+                    "used": a.used.strip(),
+                    "kind": kind,
+                    "note": body[:200],
+                    "task": (a.task or "")[:80],
+                    # 2026-12-01 加：选路必须同时写「怎么判断它成了」。
+                    # 起因：SDD 那条视频的立论——AI 看不全几万行代码，
+                    # 所以要把需求压成比代码小得多的抽象（Spec），而且
+                    # 顺序定死：先写判据，再改代码。我当时只有事后验证
+                    # （lab claims 对证据），开工这一步是空的。
+                    "check": (getattr(a, "check", "") or "").strip()[:200],
+                }
+            # 只对真选路（event=pick）要求判据；unused / 阶段认知不要求。
+            if rec["event"] == "pick" and not rec.get("check"):
+                print('[FAIL:没写判据] 这次改动完成后，怎么判断它成了？')
+                print('  写不出数字就写命令。例：')
+                print('    lab tier <任务> --used "写代码/A" --check "pytest 退出码 0 且用例数增加"')
+                print('    lab tier <任务> --used "视觉/A" --check "截图里按钮在右下角且可点"')
+                print('  没写判据不记选路——因为「做完了」这件事就没有可核对的东西。')
+                return 2
             with TIER_PICKS.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            _label = rec["used"] if rec["event"] == "pick" else "阶段认知"
-            print(f"已记：{_label}（{TIER_PICKS}）")
+            if rec["event"] == "unused":
+                _label = f"该用没用 {rec['used']}"
+            elif rec["event"] == "pick":
+                _label = rec["used"] + (f"（{rec['kind']}）" if rec.get("kind") else "")
+            else:
+                _label = "阶段认知"
+            _ck = rec.get("check") or ""
+            print(f"已记：{_label}（{TIER_PICKS}）" + (f"\n  判据：{_ck}" if _ck else ""))
+            # 2026-11-30 加：写完立刻刷新视图。
+            # 原来 render_fieldnotes() 只挂在 `route_health.py --notes` 上，
+            # 而 `--notes` 从来没被调用过——jsonl 长到 70 条，md 停在 11-20。
+            # 数据在长、视图不动，等于没有视图。
+            try:
+                from route_health import FIELD_NOTES as _FN, render_fieldnotes as _rf
+                _FN.write_text(_rf(), encoding="utf-8")
+                print(f"  [刷新] 心得汇总已同步（{_FN.name}）")
+            except Exception as _e:  # noqa: BLE001
+                print(f"  [WARN] 心得汇总没刷新：{_e}")
+            # 2026-11-20 加：被记 [败] >= 2 次的路线，当场提示「该改或该删」。
+            # 原来这些记录生成完 md 就没人看——把「读记录」变成「被记录推着走」。
+            if rec["event"] == "pick" and rec.get("kind") == "败":
+                _stale = _routes_with_repeated_failures()
+                if _stale:
+                    print("  [提示] 这几条路线累计 [败] ≥ 2 次，可能该改或该删：")
+                    for _k, _v in _stale:
+                        print(f"    {_k}  {_v} 次")
         except Exception as e:  # noqa: BLE001
             print(f"记录失败：{e}")
         # 2026-11-19 修（盲审第 4 条）：原来这里无条件 return 0，把后面的
@@ -712,19 +901,34 @@ def main() -> int:
             if _tools:
                 print(f"    惯用工具（参考，不是清单——实际按任务挑）：{_tools}")
             _rs = opt["routes"]
-            _shown = len(_rs) if a.full else 3
-            for _i, (code, name, good, cost, how) in enumerate(_rs):
+            # 2026-11-30 第 2 项：把「关卡」和「造法」分开。
+            # 关卡 = 不参与选路、不管选哪条造法都得过的必过项（标题里带【关卡】）。
+            # 混在一起时，读输出的人会把「合批降 draw call」当成一个「怎么造 3D」的选项，
+            # 而它其实是交付前的必过关卡——漏一个就是漏一个。
+            _gates = [_r for _r in _rs if '【关卡】' in str(_r[1])]
+            _ways = [_r for _r in _rs if '【关卡】' not in str(_r[1])]
+            _shown = len(_ways) if a.full else 3
+            for _i, (code, name, good, cost, how) in enumerate(_ways):
                 print(f"    {code}. {name}")
                 if _i < _shown:
                     print(f"       长处：{good}")
                     print(f"       代价：{cost}")
                     print(f"       怎么验：{how}")
-            if _shown < len(_rs):
+            if _shown < len(_ways):
                 # 把没展开的代号列出来：读输出的人即使只看到前几行，也知道后面有哪几条
-                _rest = " / ".join(str(_r[0]) for _r in _rs[_shown:])
-                print(f"    …还有 {len(_rs) - _shown} 条只列了标题：{_rest}"
+                _rest = " / ".join(str(_r[0]) for _r in _ways[_shown:])
+                print(f"    …还有 {len(_ways) - _shown} 条只列了标题：{_rest}"
                       f"（`lab tier \"...\" --full` 展开全部；也可以只问那一条："
                       f"`lab tier \"...\" --full | grep -A3 \"^    X\\.\"`）")
+            if _gates:
+                # 关卡全部展开，不做「只显示前 3 条」的省略——它们是必过项，
+                # 省略掉就等于没提醒。也不参与「选哪条」的排序。
+                print(f"    —— 关卡（不参与选路，不管走哪条造法都得过；共 {len(_gates)} 条）——")
+                for code, name, good, cost, how in _gates:
+                    print(f"    {code}. {name}")
+                    print(f"       长处：{good}")
+                    print(f"       代价：{cost}")
+                    print(f"       怎么验：{how}")
             aux = opt.get("aux") or []
             if aux:
                 # 主线归 routes、配角归 aux——两者合起来才是这个域的完整能力图

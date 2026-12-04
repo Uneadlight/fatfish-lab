@@ -46,6 +46,8 @@ SELF_BUILT = [
     # 2026-11-07 加：它一直装着、有源码，但不在表里 → lab deploy 从没同步过它。
     # 判定在装的依据：dsh-*/ 有 package.json 且 profile/node_modules 下有同名目录。
     'dsh-session-delete',
+    # 2026-12-01 加：输入框「+」号菜单的指令库（自己写的客户端插件，源码在 D:\work\dsh-composer-actions）。
+    'dsh-composer-actions',
 ]
 
 # 不同步的东西：体积大 + 不影响运行

@@ -42,7 +42,17 @@ def _matcher():
 ROOT = Path(r'D:\work')
 LAB_DIR = ROOT / 'tools' / 'lab'
 DSH_HOME = Path.home() / '.dsh'
-CALL_LOG = DSH_HOME / 'lab-calls.log'
+# 2026-11-26：lab-calls.log 主路径迁到工作区根目录（~/.dsh 在 ops_bash 的 python 里写不进去），
+# 新文件还没有时回退读旧的。
+CALL_LOG = ROOT / '.lab-calls.log'
+LEGACY_CALL_LOG = DSH_HOME / 'lab-calls.log'
+
+
+def _calls_path():
+    """取实际可读的日志路径：新位置优先，没有就回退旧位置（迁移前后都不丢）。"""
+    if CALL_LOG.exists() or not LEGACY_CALL_LOG.exists():
+        return CALL_LOG
+    return LEGACY_CALL_LOG
 TIER_CALLS = DSH_HOME / 'tier-calls.jsonl'
 STATE = DSH_HOME / 'route-health.json'
 REPORT = ROOT / '架构文档' / '路线库体检报告.md'
@@ -81,7 +91,7 @@ def gate() -> tuple[bool, str]:
     """要不要现在体检。返回 (是否, 原因)。"""
     st = load_state()
     tier_n = count_lines(TIER_CALLS)
-    call_n = count_lines(CALL_LOG)
+    call_n = count_lines(_calls_path())
     d_tier = tier_n - int(st.get('tier_lines', 0))
     d_call = call_n - int(st.get('call_lines', 0))
     if d_tier >= GATE_TIER_CALLS:
@@ -122,7 +132,7 @@ def parse_calls() -> list[str]:
     """lab-calls.log 里的 subcommand 序列（只到命令名，日志本身不含参数）。"""
     out = []
     try:
-        for line in CALL_LOG.read_text(encoding='utf-8').splitlines():
+        for line in _calls_path().read_text(encoding='utf-8').splitlines():
             try:
                 out.append(json.loads(line).get('cmd', ''))
             except Exception:  # noqa: BLE001
@@ -357,35 +367,66 @@ FIELD_NOTES = Path(r'D:\work\架构文档\路线库配套\路线心得.md')
 
 
 def render_fieldnotes() -> str:
-    """把 tier-picks.jsonl 里带 note 的记录按 域/路线 聚合成可翻看的 md。
+    """把选路记录聚合成可翻看的 md（2026-11-20 重写）。
 
-    用户 2026-11-15 提的想法：给候选路线库配一份「用它的时候怎么想」的记录。
-    这里不做成要我手写的日记——只把 --used 时顺手写的一句心得汇总起来，
-    没有 note 的选路记录不进来（顺手用一条是噪声，意外才是信息）。
+    **为什么重写**：第一版的 docstring 写着「顺手用一条是噪声，意外才是信息」，
+    结果 650+ 次 `lab tier` 只攒下 32 条记录（5%），**用得最顺的路线永远没数据**——
+    因为「顺」不意外。用户 m20627 追问「为什么只收意外」，答案是我把**噪声**和**数据**
+    搞混了：噪声是「记了但没用」，数据是「用了之后成了没有」。
+
+    新版分四块：
+      1. 当前阶段认知（覆盖式，只读最新一条）
+      2. 路线有效性表——每条路线被记几次成/败/意外（**这是唯一能回答「哪条真有用」的视图**）
+      3. 失效汇总——被记 [败] 的路线，累计 ≥ 2 次的排最前（该改或该删）
+      4. 该用没用——命中了却没走，暴露触发词/理解的问题
     """
     picks = load_picks()
-    groups = {}
+    stat: dict[tuple[str, str], dict] = {}
+    unused: list[dict] = []
+    reviews: list[dict] = []
     for rec in picks:
+        ev = str(rec.get('event') or '')
+        if ev == 'review':
+            if str(rec.get('note') or '').strip():
+                reviews.append(rec)
+            continue
+        if ev == 'unused':
+            unused.append(rec)
+            continue
+        if ev != 'pick':
+            continue
         used = str(rec.get('used') or '').strip()
-        note = str(rec.get('note') or '').strip()
-        if not used or not note:
+        if not used:
             continue
         if '/' in used:
-            dom, code = used.split('/', 1)
+            # 2026-11-20：必须 rsplit——旧记录里有「桌面 / 浏览器操作/G」这种
+            # 域名本身带斜杠的，用 split('/', 1) 会切成 ('桌面 ', ' 浏览器操作/G')。
+            dom, code = used.rsplit('/', 1)
         else:
             dom, code = '（未写域）', used
-        groups.setdefault((dom.strip(), code.strip().upper()), []).append(
-            (str(rec.get('at') or '')[:10], note, str(rec.get('task') or '')[:40]))
+        key = (dom.strip(), code.strip().upper())
+        b = stat.setdefault(key, {'成': 0, '败': 0, '意外': 0, '': 0, 'items': []})
+        kind = str(rec.get('kind') or '')
+        if kind not in ('成', '败', '意外'):
+            kind = ''
+        b[kind] += 1
+        note = str(rec.get('note') or '').strip()
+        if note:
+            b['items'].append((str(rec.get('at') or '')[:10], kind, note))
     L = []
     L.append('# 候选路线库 · 使用心得')
     L.append('')
-    L.append('> 自动生成，别手改。来源：`lab tier --used 域/代号 --note "一句"`（`架构文档\路线库配套\选路记录.jsonl`）。')
-    L.append('> 只收「这条路线让我意外」的心得；顺手用一条不记，免得里面积满噪声。')
+    L.append('> 自动生成，别手改。来源：`lab tier --used 域/代号 --note "[成]/[败]/[意外] 一句"`'
+             '、`lab tier --unused 域/代号 --why "一句"`（`E:\\DS公作区\\架构文档\\路线库配套\\选路记录.jsonl`）。')
+    L.append('> **2026-11-20 改**：原来只收「这条路线让我意外」的心得，导致 95% 的选路事后没有任何'
+             '结果记录——用得最顺的路线反而永远没数据。现在**每次都记结果**（`[成]`/`[败]`），'
+             '`[意外]` 才是「值得展开写」的那一档。')
     L.append('> 「当前阶段认知」= 我对「如何使用候选路线库」**目前最新的理解**（用户 2026-11-15 定）：写新的一条即覆盖旧的，旧的自动收到折叠区。')
+    L.append('> **什么时候看**（2026-11-30 加）：只在**维护候选路线库**时（`路线库维护手册.md:39` 第 0 步）；日常任务不需要它——`lab tier` 已经直接打印命中路线和经验链，不用翻这个文件。')
     L.append('')
     L.append(f'- 生成时间：{__import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M")}')
-    L.append(f'- 有心得的路线条数：{len(groups)}')
-    reviews = [r for r in picks if str(r.get('event') or '') == 'review' and str(r.get('note') or '').strip()]
+    L.append(f'- 有结果记录的路线条数：{len(stat)}')
+    L.append(f'- 该用没用记录：{len(unused)} 条')
     L.append('')
     L.append('## 当前阶段认知（只读最新这一条）')
     L.append('')
@@ -405,19 +446,66 @@ def render_fieldnotes() -> str:
         L.append('（还没有阶段性描述。用完一轮路线库后：`lab tier --note "我这阶段怎么用它的"`）')
     L.append('')
 
+    # ② 路线有效性表——这是唯一能回答「哪条路线真有用」的视图
     L.append('')
-    if not groups:
-        L.append('还没有。跑完任务觉得某条路线「比想的快/比想的坑」时，用 `--note` 记一句。')
-        return '\n'.join(L)
-    for (dom, code) in sorted(groups):
-        items = groups[(dom, code)]
-        L.append(f'## {dom} / {code}')
+    L.append('## 路线有效性')
+    L.append('')
+    if not stat:
+        L.append('（还没有结果记录。跑完任务用 `lab tier --used 域/代号 --note "[成] 一句话"` 记一条。）')
+    else:
+        L.append('| 域 / 代号 | 成 | 败 | 意外 | 未分类 | 最近一次 |')
+        L.append('|---|---|---|---|---|---|')
+        for key in sorted(stat, key=lambda k: -(stat[k]['败'] * 100 + stat[k]['成'])):
+            b = stat[key]
+            last = b['items'][-1][0] if b['items'] else '—'
+            L.append(f"| {key[0]} / {key[1]} | {b['成']} | {b['败']} | {b['意外']} | {b['']} | {last} |")
         L.append('')
-        L.append(f'被记 {len(items)} 次：')
+        L.append('### 明细（只列带一句话的，每条最近 6 条）')
         L.append('')
-        for at, note, task in items[-8:]:
-            tail = f'（任务：{task}）' if task else ''
-            L.append(f'- {at} {note}{tail}')
+        for key in sorted(stat):
+            b = stat[key]
+            if not b['items']:
+                continue
+            L.append(f'**{key[0]} / {key[1]}**')
+            L.append('')
+            for at, kind, note in b['items'][-6:]:
+                tag = f'**[{kind}]** ' if kind else ''
+                L.append(f'- {at} {tag}{note}')
+            L.append('')
+
+    # ③ 失效汇总：累计 [败] >= 2 次的排最前——它们该改或该删
+    stale = [(k, v) for k, v in stat.items() if v['败'] >= 2]
+    if stale:
+        L.append('## 该改或该删（累计 [败] ≥ 2 次）')
+        L.append('')
+        for key, b in sorted(stale, key=lambda kv: -kv[1]['败']):
+            L.append(f"- **{key[0]} / {key[1]}** — 败 {b['败']} 次 / 成 {b['成']} 次")
+        L.append('')
+
+    # ④ 该用没用：命中了却没走，暴露触发词/理解的问题
+    if unused:
+        L.append('## 该用没用（命中了却没走它）')
+        L.append('')
+        L.append('这比「用了」更有信息量——它暴露触发词没命中 / 我没想起它 / 我看不懂它。')
+        L.append('')
+        for rec in unused[-10:]:
+            at = str(rec.get('at') or '')[:10]
+            used = str(rec.get('used') or '')
+            why = str(rec.get('why') or '').strip() or '（没写理由）'
+            L.append(f'- {at} **{used}** — {why}')
+        L.append('')
+
+    # ⑤ 意外：值得展开写的那些
+    surprise = []
+    for key, b in stat.items():
+        for at, kind, note in b['items']:
+            if kind == '意外':
+                surprise.append((at, key[0], key[1], note))
+    if surprise:
+        L.append('## 意外（结果和预估差很远）')
+        L.append('')
+        for at, dom, code, note in surprise[-10:]:
+            L.append(f'- {at} **{dom} / {code}** — {note}')
         L.append('')
     return '\n'.join(L)
 
@@ -463,7 +551,7 @@ def main(argv=None) -> int:
         fake_n = '样本不足' if r["fake_domains"] is None else len(r["fake_domains"])
         print(f'  假域 {fake_n} / 空命中 {r["empty_hits"]} / 高频低权 {len(r["hot_low_weight"])}')
 
-    save_state({'tier_lines': count_lines(TIER_CALLS), 'call_lines': count_lines(CALL_LOG),
+    save_state({'tier_lines': count_lines(TIER_CALLS), 'call_lines': count_lines(_calls_path()),
                 'at': __import__('datetime').datetime.now().strftime('%Y-%m-%dT%H:%M:%S')})
     return 0
 

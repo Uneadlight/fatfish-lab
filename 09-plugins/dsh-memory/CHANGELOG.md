@@ -1,5 +1,96 @@
 # Changelog
 
+## v0.6.24（2026-12-03）记忆来源 source：决定「该信谁」
+
+**为什么加**：用户 m21446 指出——记忆库已经做了「存多少」的分层（5/5 全文、4/5 索引、
+短会话模式），但**没有「该信谁」的分层**：我实测跑出来的结论、从视频/文章/别人做法吸收的、
+我自己推断的，在注入里一视同仁。441 条记忆里有相当一部分是「推断」，它们和实测结论排在一起，
+读的时候分不出轻重。
+
+**改法**：`memory_save` 加可选 `source` 参数，三值 `measured`（我自己实测/跑出来的）/
+`external`（外部吸收）/ `inferred`（我推断的，没有直接证据）。两处生效：
+① `sortMemories` 在 **importance 同级内**按 `sourceWeight` 排（实测 2 > 外部 1 > 推断 0，
+未标来源按 1 算中性）；② `fmtOne` / `fmtDigest` 在正文前加 `[实测]` / `[外部]` / `[推断]` 标记，
+**索引行也标**——索引行是大多数 4/5 记忆唯一露面的地方。
+
+**为什么不做成 importance 加权**：importance 答的是「多重要」，source 答的是「多可信」，
+两件事。把推断类记忆的 importance 压低会连带改变它进不进注入（5/5 全注入、4/5 进索引），
+那是「重要度」被「可信度」污染。**只在同级内排序 + 文本标记**，两个维度各管各的。
+
+**为什么选「文本标记」而不是「纯排序」**：注入文本的读者是我自己。看到 `[推断]` 就会谨慎，
+这比藏在排序里更直接；而且排序只影响「谁先上」，不影响「我读到的内容长什么样」。
+
+**边界**：① 不填 source 的存量记忆一律按中性（1）处理，**不批量回填**——当年写的时候就没标，
+现在补标等于我替过去的自己猜来源；② `[推断]` 不是错误标记，只是提示「这条没有直接证据」；
+③ 只影响注入与列表展示，检索（`memory_search`）的排序不动。
+
+**验证**：`node --check` 通过、`lab test` 262 passed；真实生效需重启 DSH（host 插件）。
+
+## v0.6.23（2026-11-29）引用声称留痕：写入带「用户原话」的记忆时落 quote-dirty
+
+**为什么加**：`lab quoteaudit`（查记忆里的「用户原话」能否对上原始消息）本来挂在 `lab wrap`
+里每轮跑，代价 8.7 秒。用户 m05099 否掉：「是不是我说的话，我能认出来，只有当我认不出来
+的时候，你才有必要这么做。」摘掉之后变成「写了带引用的记忆我就手动跑一次」——**既不高频，
+也不必然，是靠我记得**。两边都不对。
+
+**改法**：`memory_save` 写入的内容匹配四种声称词（用户原话 / 你说过 / 你原话 / 用户说过 /
+他原话）时，往 `~/.dsh/memory/quote-dirty` 追加一行 `{at, id}`。`lab wrap` 只读这个文件
+（O(1)，不到 1 毫秒）：没有就报 OK，有就报 WARN 并提示跑 quoteaudit。`lab quoteaudit` 核干净
+（找不到原文的条数为 0）时自动删标记；**有找不到的就不删**，让 wrap 继续提醒。
+
+**判据**：清标记等于宣布「这批核过了」，所以只有真的核干净才配清。这不是便利，是承诺。
+
+**边界**：标记只说明「写入了带引用声称的记忆」，不说明它错；正则只认五种声称词，绕开这些
+词写引用不会留痕（靠 quoteaudit 的一周兜底）。
+
+**验证**：`lab wrap` 五步端到端（无标记 OK / 有 2 条 WARN / quoteaudit 清标记 / 再跑 OK）；
+`markQuoteDirty` ESM 单元测试（正样本 2 条 true、负样本 1 条 false、标记内容格式正确）。
+## v0.6.22（2026-11-29）跨进程锁加栅栏令牌：僵尸不能再写，也不能删兄弟的锁
+
+### 背景
+读完 DDIA（《数据密集型应用系统设计》）第 9 章《分布式系统的麻烦》。书里讲租约的一段：
+
+> 假设锁服务每次授予锁或租约时，还会返回一个**栅栏令牌**（fencing token）。这是一个每次授予锁都会增大的数字。
+> 存储服务记得自己已经处理过令牌值更高的写入，因此会拒绝令牌 33 的请求。
+> **僵尸**（zombie）一词有时用来形容这样的原租约持有者：它还不知道自己已经失去租约，仍把自己当作当前持有者行事。
+
+对着它查我自己的锁，发现两处：
+
+### 症状（代码层面，不是推测）
+`dsh-memory/lib/index.js` 原来：
+
+1. `acquireStoreLock()` 抢锁超时 10 秒就把 `.lock` 当陈旧 `unlink` 掉，**原持有者完全不知道自己已经不是用户**——恢复后照写。这是僵尸写。
+2. `releaseStoreLock()` **无条件** `unlinkSync(STORE_LOCK)`。时序：A 拿到锁 → A 被 GC/换页暂停超过 10 秒 → B 判陈旧、清锁、拿到新锁 → A 恢复、走 `finally` → **把 B 的锁删掉** → C 也能进来。三人并发写同一个 `memories.json`。
+
+第 2 条比第 1 条更直接：它不需要 A 真的写，光收尾就破坏了别人的互斥。
+
+### 改法
+锁文件内容从 `<pid> <ISO时间>` 变成 `<pid> <ISO时间> <nonce>`，nonce 随机不可猜。三处校验：
+
+- `ownsLock(nonce)`：回读锁文件，内容含我的 nonce 才算「这锁还是我的」；读不到也算不是。
+- `releaseStoreLock(nonce)`：**不是我的锁就不动**。这才是修第 2 条的关键。
+- `saveDb()` 写盘前再查一次：锁已不是我的 → 记 `fenced.log` → **不抛错，降级到强制合并**（重读盘 + 按 id 合入别人改动 + 再写）。
+
+### 一个被自己实测推翻的设计
+第一版是「锁不是我的 → 抛错拒写」（安全优先）。跑 `iterate/test-store-lock.mjs` 立刻挂：**并发 4×5 条只落库 19/20**。
+
+对照实验：原版连跑 3 轮**全是 20/20**，新版丢 1 条 → 因果确定，是我改坏的。
+根因：调用方没有重试，被我拒绝的那条记忆**永远没了**。
+
+结论：这个插件的天职是「记忆不能丢」，不是「绝不被覆盖」。所以改成降级合并——合并不丢数据，只是可能白写一次。
+
+### 实测
+- `iterate/test-store-lock.mjs`（4 进程 × 5 条）：**3 轮全 ALL PASS 20/20**
+- 8 进程 × 20 条 = 160 条压测（`.tmp/test_fence_stress.mjs`）：**160/160，丢 0，0.6s，没留死锁**
+- 单元验证 4 个场景（`.tmp/test_fence.mjs`）：正常拿放 / **★ 僵尸 A 的 finally 不删 B 的锁** / **★ 僵尸 C 的写入前判据** / 超时放行留痕 —— 全 PASS
+- `iterate/check-plugin.mjs` → `SELFCHECK OK`
+
+### 边界（诚实写清）
+- 这是**文件系统能做的最好近似**，不是严格栅栏。文件系统没有 CAS，做不出「单调递增的 epoch 计数器」；nonce 回答的是同一个问题的近似版本——「我拿到锁之后，这锁有没有被别人动过」。
+- 仍有极小窗口：`ownsLock` 检查通过、`writeStore` 落盘之前，别人清锁并写入。原来的窗口是整个写操作，现在缩到两次系统调用之间。
+- 正常并发路径**不会触发**栅栏（压测里 `fenced.log` 一次都没出现）。它只在「锁被我判陈旧」时生效——所以真证据是那 4 个单元场景，不是压测。
+
+
 ## v0.6.21（2026-11-24）时效维度 horizon：正在做的事给全文
 
 ### 背景
@@ -114,7 +205,7 @@ v0.6.19 把硬约束全量全文注入后，实测 **108,651 字符 / 112 条全
 
 ### 复核
 ```powershell
-python -c "import json;d=json.load(open(r'C:\Users\Administrator\.dsh\memory\memories.json',encoding='utf-8'));print([m['id'] for m in d['memories'] if '不要用' in (m.get('content') or '')][:3])"
+python -c "import json;d=json.load(open(r'~/.dsh\memory\memories.json',encoding='utf-8'));print([m['id'] for m in d['memories'] if '不要用' in (m.get('content') or '')][:3])"
 ```
 改完需重启 DSH（link 安装，Node 模块已加载进进程）。
 
@@ -135,7 +226,7 @@ system prompt 尾行从「5/5 56 条全文注入」变成「5/5 12 条全文注�
 
 ### 复核
 ```powershell
-python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory\memories.json',encoding='utf-8'))['memories'][0]['content'][:40])"
+python -c "import json;print(json.load(open(r'~/.dsh\memory\memories.json',encoding='utf-8'))['memories'][0]['content'][:40])"
 ```
 看每轮 system prompt 尾行括号里的条数。
 
@@ -148,7 +239,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 - `writeToolHint()` / `readToolHintLine()`：TTL 15 分钟 → **当日累积、并集、不清空、跨天失效**；未命中不重写文件（不再刷新 at）；tools 按名字 sort 后进 sig（顺序变化不再抖动）；文案「这条消息可能用得上」→「今天的工作可能用得上」。
 - 代价：提示滞后最长到当天结束（不再是逐条消息级）。判据 准>稳>快——提词本来就不要求逐条精准，而每一次抖动要付 5 万+ token。
 
-**验证**：`node --check` 通过；`E:\DS公作区\.tmp\verify-cache-stable.mjs` 8 用例全过（同日 sig 稳定 / 跨天 sig 变 / 文本无统计数字 / 未命中不清空 / 跨天返空 / renderInjection 两次输出字节一致，长度 45,726）；`iterate/check-plugin.mjs` → `SELFCHECK OK`。**需重启 DSH 生效**（profile 为 link: 软链，源码即生效源）。备份 `E:\DS公作区\备份\cache-stable-20261113\`。
+**验证**：`node --check` 通过；`D:\work\.tmp\verify-cache-stable.mjs` 8 用例全过（同日 sig 稳定 / 跨天 sig 变 / 文本无统计数字 / 未命中不清空 / 跨天返空 / renderInjection 两次输出字节一致，长度 45,726）；`iterate/check-plugin.mjs` → `SELFCHECK OK`。**需重启 DSH 生效**（profile 为 link: 软链，源码即生效源）。备份 `D:\work\备份\cache-stable-20261113\`。
 
 ## v0.6.16（2026-11-09）只留核心全文注入，其余全部一行索引
 
@@ -190,7 +281,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 
 ## v0.6.13（2026-11-06）身份锚点常驻注入：先知道「我是谁」，再读用户和记忆
 
-**背景**：读 `deepseek-plastic-memory` 的本地源码存档（`E:\DS公作区\插件库\pkgs\deepseek-plastic-memory.pkg`，v3.4.4，501,810 B 的 tar.gz）时看到它的 `identity.md` 设计——每次组装系统提示时**原样插入**一段话，效果是「读到这些记忆的，就是原来那个它」。
+**背景**：读 `deepseek-plastic-memory` 的本地源码存档（`D:\work\插件库\pkgs\deepseek-plastic-memory.pkg`，v3.4.4，501,810 B 的 tar.gz）时看到它的 `identity.md` 设计——每次组装系统提示时**原样插入**一段话，效果是「读到这些记忆的，就是原来那个它」。
 
 我的问题不是缺记忆，是**缺自我陈述**：新会话开始能读到「用户是谁 / 有什么资产 / 记过什么」，却没有一句「我是谁」。我没有跨会话的持续意识，「我是谁」只能靠文件传下去。
 
@@ -207,7 +298,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 
 ## v0.6.12（2026-11-06）资产地图常驻注入：把「我的目录里有什么」也放进系统提示
 
-**背景**：用户举了一个很扎心的例子——他跟我提过 `E:\DS公作区\兴趣\`（我读过、写过笔记、提交过），但之后我不会主动回去看。`TOOL_RULES` 是**关键词命中才推**，「用户聊兴趣」能推，「我想找个角度想问题」就推不到，**换个说法必漏**。
+**背景**：用户举了一个很扎心的例子——他跟我提过 `D:\work\兴趣\`（我读过、写过笔记、提交过），但之后我不会主动回去看。`TOOL_RULES` 是**关键词命中才推**，「用户聊兴趣」能推，「我想找个角度想问题」就推不到，**换个说法必漏**。
 
 **做法**：和 `user.md` 完全同构——
 
@@ -215,7 +306,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 - 新增 `readAssetMap()`（`lib/index.js:658`）：`statSync` + `readFileSync`，缺失返回 `absent`、空返回 `empty`，都不影响原注入；`sig = mtimeMs:size`
 - `renderInjection()` 里：`const assets = readAssetMap()`（L679）、空库分支拼 `assets.text`（L687）、signature 追加 `|assets.sig`（L694）、最终 text `user.text + assets.text + lines.join(...)`（L720）
 
-**资产地图写在哪**：`C:\Users\Administrator\.dsh\memory\assets.md`，六个目录 + 「什么时候该来看」+ 一条判据（这轮结束时用户提过某个目录而我没去看 = 漏了）。
+**资产地图写在哪**：`~/.dsh\memory\assets.md`，六个目录 + 「什么时候该来看」+ 一条判据（这轮结束时用户提过某个目录而我没去看 = 漏了）。
 
 **为什么放在用户档案之后、记忆库之前**：用户档案是「关于他的」，资产地图是「关于我的资源」——两者都是**每轮都该知道**的，但不该占记忆库 120,000 字符的预算（那个预算是给「结论型记忆」的）。顺序：用户档案 → 资产地图 → 长期记忆 → 巡检/开工检查/工具提示。
 
@@ -305,7 +396,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 1. `maybeHintRecall` 里的 steer 调用**彻底删除**。v0.6.6 已把「开工检查」改走系统提示（`renderInjection` → `readRecallLine`），但忘了删这条旧路，两条并存才导致「系统提示正常、日志却被写坏」。
 2. 自动浮出改走新增的 `steerText()`：`agent.steer({ content: [{ type: "text", text }], source: { kind: "dsh-memory" } })`；steer 抛错只 `console.warn`，绝不影响对话。
 
-**数据修复**：18 个会话里的坏 spliced 已就地替换成合法 message 对象（保留 `seq`），备份在 `E:\DS公作区\备份\session-repair-20261105\`。
+**数据修复**：18 个会话里的坏 spliced 已就地替换成合法 message 对象（保留 `seq`），备份在 `D:\work\备份\session-repair-20261105\`。
 
 **验证**：`node --check lib/index.js` 通过；全库重扫 445 个会话 `bad_splice=0`（当前活跃会话除外，需重启后修）。**要重启 DSH 才生效**——重启前新开的会话仍会被旧代码写坏。
 
@@ -317,7 +408,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 
 **改法**：换到 `renderInjection()`（系统提示注入）——唯一「每轮必到」的通道。
 
-1. **巡检告警行**：读 `E:\DS公作区\dsh-env-doctor\.guard-alerts.json`（env_doctor 自己写的未确认告警），有告警就在记忆块末尾加一行 `[巡检] 标题 / 标题（N 条）——跑 env_doctor only=all 看详情`。**这是「巡检 → 告警 → 我处理」这条断链的唯一补法**，不再依赖我想起来去看。
+1. **巡检告警行**：读 `D:\work\dsh-env-doctor\.guard-alerts.json`（env_doctor 自己写的未确认告警），有告警就在记忆块末尾加一行 `[巡检] 标题 / 标题（N 条）——跑 env_doctor only=all 看详情`。**这是「巡检 → 告警 → 我处理」这条断链的唯一补法**，不再依赖我想起来去看。
 2. **开工检查行**：距上次 `lab recall` 超过 5 分钟，就在记忆块末尾加一行固定的 `〔开工检查〕…`；跑过就消失。
 
 **缓存设计（关键）**：
@@ -359,7 +450,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 
 ## v0.6.2（2026-11-05）开工检查：这轮没跑 lab recall 就在用户开口时提醒一次
 
-- 起因：用户 m02168 说「提词 → 搜 → 贴账太笼统，不够有保障」。他说得对——三步里两步靠自觉，`memory_search` 搜不到时只给空列表，「确实没有」和「忘了搜」从外面看一模一样。当天因此做了 `lab recall`（`E:\DS公作区\tools\lab\recall.py`）：自动提词、全库打分、**零命中退出码 1**、每次调用写 `~/.dsh/memory/.recall.log`。
+- 起因：用户 m02168 说「提词 → 搜 → 贴账太笼统，不够有保障」。他说得对——三步里两步靠自觉，`memory_search` 搜不到时只给空列表，「确实没有」和「忘了搜」从外面看一模一样。当天因此做了 `lab recall`（`D:\work\tools\lab\recall.py`）：自动提词、全库打分、**零命中退出码 1**、每次调用写 `~/.dsh/memory/.recall.log`。
 - 但 `lab recall` 仍是「要我主动去跑」。这一版补最后一块：**用户开口时，如果这轮还没跑过 recall，就推一条提示**。判据不靠我自称，靠 `.recall.log` 最后一行的 `at`。
 - 机制（`lib/index.js`）：
   - `lastRecallAt()`：读 `.recall.log` 最后一行 JSON 的时间；读不到 / 没文件都返回 0（按「没查过」处理）。
@@ -401,7 +492,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
   - `memory_search`：命中时除了 `lastUsedAt`，还累加 `m.hits`、写 `m.lastHitAt`。
   - `injectionSignature()`：加入一**个布尔位**「这条 4/5 现在算不算常驻」。**刻意不把 `hits` 原始数值放进签名**——否则每搜一次整段记忆前缀缓存就失效；只放状态位，于是只有"刚好跨过门槛"和"窗口刚好过期"这两个瞬间才失效一次。
   - 注入尾行新增一段：「另有 N 条 4/5 在检索池（新存的不再无条件注入，7 天内被搜到 ≥2 次才转常驻）」。
-- 迁移：`iterate/migrate-pin-existing.py`（`--dry` 看清单，`--apply` 才写）。实跑结果：137 条不变，**76 条打上 pinned**（5/5 29 + 4/5 47），备份 `E:\DS公作区\备份\memories-before-pin-20261102-212537.json`（191,481 B）。脚本自带三道保险：只加字段不改内容、写临时文件后重新解析校验条数、pinned 数不符就放弃写入。
+- 迁移：`iterate/migrate-pin-existing.py`（`--dry` 看清单，`--apply` 才写）。实跑结果：137 条不变，**76 条打上 pinned**（5/5 29 + 4/5 47），备份 `D:\work\备份\memories-before-pin-20261102-212537.json`（191,481 B）。脚本自带三道保险：只加字段不改内容、写临时文件后重新解析校验条数、pinned 数不符就放弃写入。
 - 新测试 `iterate/test-memory-tiers.mjs`（21 条）：老记忆 pinned 必注入 / 新 5/5 直接注入 / 新 4/5 冷启动不注入 / 只 1 次不够 / 2 次转正且同会话内即时生效 / 超 7 天窗口失效 / 3/5 永不注入 / `memory_search` 累加 hits / 新存 4/5 默认不进 prompt / 检索池里的东西仍可搜可列 / 尾行报到检索池条数。
 - 旧测试同步调整（**不是改断言迁就实现**）：`test-injection.mjs`、`test-injection-budget.mjs`、`test-injection-counting.mjs` 的 fixture 显式打 `pinned: true`——它们分别测"不截断/保底预算/计数口径"，本来就不该被分层逻辑干扰；另外 `test-injection-counting.mjs` 的预算断言从 60,000 更正为 120,000（这是用来在预算被改动时立刻报警的哨兵，旁边写明了来源）。
 - 全量回归：19 + 6 + counting + 21 + 11 + 14 + 10 **全绿**。
@@ -490,7 +581,7 @@ python -c "import json;print(json.load(open(r'C:\Users\Administrator\.dsh\memory
 
 ## v0.4.4（2026-10-28）memory_search 第四级兜底：查编程知识库
 
-- `memory_search` 原有三级兜底（AND → OR → 中文 2-gram）之后新增**第四级**：记忆库零命中时，自动查 `E:\DS公作区\学习计划\01-编程\知识库` 下的 `*.md`（排除 INDEX.md），用同一套 `queryGrams` 打分，命中 ≥2 个 gram 才列，输出「文件名 + 最相关行片段」（最多 5 条）；知识库也没有才回原来的「没有找到」。
+- `memory_search` 原有三级兜底（AND → OR → 中文 2-gram）之后新增**第四级**：记忆库零命中时，自动查 `D:\work\学习计划\01-编程\知识库` 下的 `*.md`（排除 INDEX.md），用同一套 `queryGrams` 打分，命中 ≥2 个 gram 才列，输出「文件名 + 最相关行片段」（最多 5 条）；知识库也没有才回原来的「没有找到」。
 - 为什么：记忆库放「长期规则/结论」，知识库放「踩坑细节/课程笔记」。搜不中记忆不代表知识库里没有——两边都问一遍，知识不活在一处。
 - 备份 `lib/index.js.bak-20261028-kb`；`node --check` 通过。
 - 另：`package.json` 版本此前落后 CHANGELOG 一格（0.4.2 vs 0.4.3），本次一并对齐到 0.4.4。

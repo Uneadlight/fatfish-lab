@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from datetime import datetime
 from pathlib import Path
 
@@ -73,7 +75,26 @@ def journal(action: str, **fields) -> None:
     print(f'[WARN] journal 写入失败（不影响本次执行）: {exc}')
 
 
-CALL_LOG = Path.home() / '.dsh' / 'lab-calls.log'
+# 2026-11-26 迁到工作区：`~/.dsh/lab-calls.log` 在 ops_bash 里跑 python 时
+# 持续报 `PermissionError [Errno 13]`（bash 的 `>>` 能写、python 的 `open('a')` 不能，
+# 沙箱 ACL 按可执行文件给），断记会静默让 `lab tools` 统计偏少。
+# 工作区根目录一定能写，且 `.tmp` 会被清理脚本扫，所以放根目录 + 进 .gitignore。
+CALL_LOG = Path(r'E:/DS公作区/.lab-calls.log')
+LEGACY_CALL_LOG = Path.home() / '.dsh' / 'lab-calls.log'
+CALL_LOG_MAX_BYTES = 8 * 1024 * 1024   # 8 MB 就滚一份，别无限长
+
+
+def _rotate_call_log() -> None:
+  """2026-12-01：日志从没轮转过，7,556 行 / 343 KB 一直涨。
+
+  超 8 MB 就把当前文件改名成 `.lab-calls.log.1`（覆盖上一份），只留一份历史；
+  轮转失败不能让记录本身挂掉，所以整段吞 OSError。
+  """
+  try:
+    if CALL_LOG.exists() and CALL_LOG.stat().st_size >= CALL_LOG_MAX_BYTES:
+      CALL_LOG.replace(CALL_LOG.with_suffix('.log.1'))
+  except OSError:
+    pass
 
 
 def _record_call(a: argparse.Namespace) -> None:
@@ -89,11 +110,24 @@ def _record_call(a: argparse.Namespace) -> None:
     if name.startswith('cmd_'):
       name = name[4:]
     CALL_LOG.parent.mkdir(parents=True, exist_ok=True)
+    # 首跑从旧位置（~/.dsh）迁移一次历史数据，之后不再碰它
+    if not CALL_LOG.exists() and LEGACY_CALL_LOG.exists():
+      try:
+        CALL_LOG.write_bytes(LEGACY_CALL_LOG.read_bytes())
+      except OSError:
+        pass
+    _rotate_call_log()
     row = {'at': datetime.now().isoformat(timespec='seconds'), 'cmd': name}
     with CALL_LOG.open('a', encoding='utf-8', newline='\n') as handle:
       handle.write(json.dumps(row, ensure_ascii=False) + '\n')
-  except Exception:  # noqa: BLE001 - 统计失败绝不能影响命令本身，也不能藏
-    pass
+  except Exception as exc:  # noqa: BLE001 - 统计失败绝不能影响命令本身，但也不能完全藏
+    # 2026-11-20 修：原来是 `pass`，把 PermissionError 静默吞了 21 小时
+    # （pwsh 工具沙箱禁写 ~/.dsh，ops_bash 不禁止 → 换 shell 就断记，
+    #  而断记没有任何表现，直到做能力盘点才发现"最近一周数据只有 9 条"）。
+    # 2026-11-26 再修：ops_bash 里 bash 能写 ~/.dsh、python 的 open('a') 不能（沙箱按可执行文件给 ACL），
+    # 所以主路径整体迁到工作区根目录；这条 warn 留着——万一哪天工作区也写不进去，仍要出声。
+    print(f'[warn] lab 调用日志写不进去（{type(exc).__name__}），统计会漏这一条：'
+          f'{exc}', file=sys.stderr)
 
 
 def _fail(code: int, msg: str) -> int:
@@ -414,6 +448,12 @@ def _lookup(header, inner_path: str):
   return cur
 
 
+def cmd_find(a: argparse.Namespace) -> int:
+    """四层同时搜一个名字——治「我在一层没搜到就当它不存在」。"""
+    import finder
+    return finder.find(a.name, limit=a.limit, quiet=a.quiet)
+
+
 def cmd_asar(a: argparse.Namespace) -> int:
   if not ASAR.exists():
     return _fail(2, f'asar 不存在: {ASAR}')
@@ -603,6 +643,234 @@ def cmd_plugins(a: argparse.Namespace) -> int:
   return 0
 
 
+# ------------------------------------------------------------ outdated
+
+# 用户已明确决定不升级的包（mem_mwlpe0h4_3da9ek）：不报「可升级」，只报状态。
+PINNED_PKGS = {
+  'dsh-context': '已停更，够用（用户 2026-11-18 定）',
+}
+
+
+def _self_built_names() -> set[str]:
+  """从 deploy.py 的 SELF_BUILT 读自研清单（不扫目录、不靠记忆）。"""
+  import re as _re
+  text = (ROOT / 'tools' / 'lab' / 'deploy.py').read_text(encoding='utf-8')
+  m = _re.search(r"SELF_BUILT\s*=\s*\[(.*?)\n\]", text, _re.S)
+  if not m:
+    return set()
+  return set(_re.findall(r"'([^']+)'", m.group(1)))
+
+
+def _installed_version(base: Path, name: str) -> str | None:
+  p = base / 'node_modules' / name / 'package.json'
+  if not p.exists():
+    return None
+  try:
+    return json.loads(p.read_text(encoding='utf-8')).get('version')
+  except Exception:  # noqa: BLE001 - 坏 JSON 当读不到
+    return None
+
+
+def _latest_version(name: str, timeout: int = 8) -> tuple[str | None, str | None]:
+  """从 npmmirror 拿 latest；返回 (版本, 错误)。不起子进程，比 npm view 快。"""
+  import urllib.error
+  import urllib.parse
+  import urllib.request
+  url = 'https://registry.npmmirror.com/' + urllib.parse.quote(name, safe='@') + '/latest'
+  try:
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+      return json.loads(r.read().decode()).get('version'), None
+  except urllib.error.HTTPError as e:
+    return None, f'HTTP {e.code}'
+  except Exception as e:  # noqa: BLE001 - 网络类错误一律当查不到
+    return None, type(e).__name__
+
+
+def _diff_kind(cur: str | None, latest: str | None) -> str:
+  """比较版本号，返回 same / major / minor / patch / ?。"""
+  import re as _re
+  def norm(v: str) -> list[int]:
+    parts = [int(x) for x in _re.findall(r'\d+', v)[:3]]
+    while len(parts) < 3:
+      parts.append(0)
+    return parts
+  if not cur or not latest:
+    return '?'
+  a, b = norm(cur), norm(latest)
+  if a == b:
+    return 'same'
+  if b[0] != a[0]:
+    return 'major'
+  if b[1] != a[1]:
+    return 'minor'
+  return 'patch'
+
+
+def cmd_outdated(a: argparse.Namespace) -> int:
+  """列已装第三方插件的「当前版本 vs npm 最新版」，只报不升。
+
+  触发信号：用户说「检查外来插件更新」「有没有新版」「要不要升级」时。
+  判据不是有更新就跟——先看更新内容，评估对我有没有用，再决定（mem_mvp9udd3_rs6zis）。
+  """
+  base = Path(a.profile) if a.profile else Path.home() / '.dsh' / 'profiles' / 'desktop'
+  pkg = base / 'package.json'
+  if not pkg.exists():
+    return _fail(2, f'找不到 profile: {pkg}')
+  deps = json.loads(pkg.read_text(encoding='utf-8')).get('dependencies', {})
+  self_built = _self_built_names()
+
+  rows = []
+  for name in sorted(deps):
+    if name in self_built or name.startswith('@local/'):
+      continue
+    if name in PINNED_PKGS:
+      rows.append((name, _installed_version(base, name), None, None, 'pinned'))
+      continue
+    cur = _installed_version(base, name)
+    latest, err = _latest_version(name)
+    rows.append((name, cur, latest, err, _diff_kind(cur, latest) if latest else '-'))
+
+  if a.json:
+    out = [
+      {'name': n, 'current': c, 'latest': l, 'error': e, 'kind': k,
+       'note': PINNED_PKGS.get(n, '')}
+      for n, c, l, e, k in rows
+    ]
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+  print(f'{"包名":<30} {"当前":<12} {"最新":<12} {"差距":<6} 判定')
+  print('-' * 90)
+  upgradable = 0
+  for name, cur, latest, err, kind in rows:
+    if kind == 'pinned':
+      print(f'{name:<30} {cur or "-":<12} {"-":<12} {"-":<6} {PINNED_PKGS[name]}')
+      continue
+    if err or not latest:
+      print(f'{name:<30} {cur or "-":<12} {"查不到":<12} {"-":<6} 可能不是 npm 公开包（{err or "无版本"}）')
+      continue
+    if kind == 'same':
+      print(f'{name:<30} {cur or "-":<12} {latest:<12} {"-":<6} 已是最新')
+      continue
+    upgradable += 1
+    advice = {
+      'major': '大版本：先读 CHANGELOG，可能有破坏性变更',
+      'minor': '小版本：功能增加，一般可升',
+      'patch': '补丁：修 bug，风险最低',
+    }.get(kind, '')
+    print(f'{name:<30} {cur or "-":<12} {latest:<12} {kind:<6} {advice}')
+  print()
+  print(f'可升级 {upgradable} 个 / 共 {len(rows)} 个第三方包'
+        f'（自研 {len(self_built)} 个已跳过）')
+  print('判据：不是有更新就跟——先看更新内容，评估对我有没有用，再决定'
+        '（mem_mvp9udd3_rs6zis）')
+  return 0
+
+
+# ------------------------------------------------------------ pluginsync
+
+SNAPSHOT_DIR = ROOT / 'repos' / 'dafeiyu-lab' / '09-plugins'
+
+
+def _read_pkg_version(p: Path) -> str | None:
+  """读 package.json 的 version；缺文件 / 坏 JSON 都返回 None（不抛）。"""
+  if not p.is_file():
+    return None
+  try:
+    return json.loads(p.read_text(encoding='utf-8')).get('version')
+  except Exception:  # noqa: BLE001 - 坏 JSON 当读不到
+    return None
+
+
+def _self_built_order() -> list[str]:
+  """按 deploy.py 的书写顺序取自研清单。
+
+  不用 `_self_built_names()`——它返回 set，顺序会丢；对账表要跟 SELF_BUILT
+  的排列一致，才好对「这批里谁在哪」。
+  """
+  text = (ROOT / 'tools' / 'lab' / 'deploy.py').read_text(encoding='utf-8')
+  m = re.search(r"SELF_BUILT\s*=\s*\[(.*?)\n\]", text, re.S)
+  return re.findall(r"'([^']+)'", m.group(1)) if m else []
+
+
+PLUGINSYNC_VERDICTS = {
+  'same': '一致',
+  'stale': '快照落后',
+  'no-snapshot': '快照缺失',
+  'no-src': '源码缺失',
+  'both': '两边都缺',
+}
+
+
+def cmd_pluginsync(a: argparse.Namespace) -> int:
+  """版本对账：自研插件源码 vs 发布仓库快照，只列差异不改。
+
+  为什么只列不改（ev-1796275719371）：快照落后不等于该同步——发布要过
+  `lab stage`（脱敏 + 安全扫描）和用户认可；自动拷过去等于绕过这两个闸门。
+  孤儿快照（快照里有、SELF_BUILT 没有）也列出来，比如 dsh-papers-panel：
+  源码目录已不在工作区，快照留着只是历史残留，删不删由人定。
+  """
+  snap_root = Path(a.snapshots) if a.snapshots else SNAPSHOT_DIR
+  if not snap_root.is_dir():
+    return _fail(2, f'找不到快照目录：{snap_root}')
+
+  rows = []
+  snap_seen: set[str] = set()
+  for name in _self_built_order():
+    base = name.split('/')[-1]
+    snap_pkg = snap_root / base / 'package.json'
+    src_ver = _read_pkg_version(ROOT / base / 'package.json')
+    snap_ver = _read_pkg_version(snap_pkg)
+    if snap_pkg.is_file():
+      snap_seen.add(base)
+    if src_ver is None and snap_ver is None:
+      kind = 'both'
+    elif src_ver is None:
+      kind = 'no-src'
+    elif snap_ver is None:
+      kind = 'no-snapshot'
+    elif src_ver == snap_ver:
+      kind = 'same'
+    else:
+      kind = 'stale'
+    rows.append({'name': name, 'src': src_ver, 'snap': snap_ver, 'kind': kind})
+
+  orphans = []
+  for d in sorted(snap_root.iterdir()):
+    if d.is_dir() and d.name not in snap_seen:
+      orphans.append({'name': d.name, 'snap': _read_pkg_version(d / 'package.json')})
+
+  diff = [r for r in rows if r['kind'] != 'same']
+
+  if a.json:
+    print(json.dumps({'rows': rows, 'orphans': orphans}, ensure_ascii=False, indent=2))
+    return 1 if (a.check and (diff or orphans)) else 0
+
+  print(f'{"插件":<34} {"源码":<10} {"快照":<10} 判定')
+  print('-' * 78)
+  for r in rows:
+    print(f'{r["name"]:<34} {r["src"] or "-":<10} {r["snap"] or "-":<10} '
+          f'{PLUGINSYNC_VERDICTS[r["kind"]]}')
+  if orphans:
+    print()
+    print('快照里有、但不在 SELF_BUILT（孤儿快照，不归 deploy 管）：')
+    for o in orphans:
+      print(f'  {o["name"]:<32} {o["snap"] or "-"}')
+  print()
+  counts: dict[str, int] = {}
+  for r in rows:
+    counts[r['kind']] = counts.get(r['kind'], 0) + 1
+  summary = ' / '.join(f'{PLUGINSYNC_VERDICTS[k]} {counts[k]}'
+                       for k in PLUGINSYNC_VERDICTS if counts.get(k))
+  print(f'自研 {len(rows)} 个：{summary}'
+        + (f'；孤儿快照 {len(orphans)} 个' if orphans else ''))
+  print('只列差异不改：同步要走 lab stage（脱敏+安全扫描）和用户认可，'
+        '自动拷过去等于绕过这两个闸门')
+  if a.check and (diff or orphans):
+    return 1
+  return 0
+
+
 # ------------------------------------------------------------ journal
 
 
@@ -692,6 +960,65 @@ def cmd_commit(a: argparse.Namespace) -> int:
         print('  → 输出格式变了或检查提前退出；确认无误后加 --skip-selfcheck 并写明原因')
       print('[selfcheck] 全绿')
 
+    # ── 0.6 动了知识资产，问一句「知识吸收走了吗」（2026-11-29 加）──────
+    # 起因：一天内两次「任务做完了、知识吸收流程漏了」（selfcheck 第22组 / 漏报账本），
+    # 而且都只跑了第①步就收尾。
+    # 根因不是记性：入口有闸（lab pre 不跑写不了），出口没有闸——selfcheck/test
+    # 都在出口拦得住，「这次该不该走知识吸收」却只是句口头话，靠我记。
+    # 所以把它挪到出口：动了「会改变我以后怎么做」的文件，就必须回答一次。
+    # 边界（诚实）：这道闸只能保证「不静默漏掉」，判断不了走得对不对——
+    # 走过场照样能过。那一半只能靠我自己和用户的抽查。
+    if getattr(a, 'absorb_done', False):
+      # 2026-11-30 加：不再只打一行「已声明走过」。七步里第②步（三句话）
+      # 是唯一没法自动查的一环——我经常只在心里过一遍，结果七步退化成
+      # 「查一下 + 补一条路线」。所以出口这里把三问摆出来，每次都得看一遍。
+      print('[知识吸收] 已声明走过。交付前确认这三句能当场说出来：')
+      print('  ① 我现在用什么做这件事？')
+      print('  ② 它比我强在哪？')
+      print('  ③ 代价是什么？')
+      print('  说不出来 = 只「知道有这回事」，不是吸收了。')
+    if not getattr(a, 'absorb_done', False):
+      _absorb_paths = ('tools/lab/', 'tools/asr/', 'tools/portable/',
+                       'dsh-workflow-skill/', 'dsh-memory/', 'dsh-vision/')
+      _abs_files = [str(p).replace('\\', '/') for p in (a.files or [])]
+      _hit = [p for p in _abs_files if any(p.startswith(x) for x in _absorb_paths)]
+      # 第二判据（2026-11-30 加，同日按实测把阈值从 3 改成 1）：
+      # 量了最近 60 个提交，57 个删 0 个文件、1 个删 1 个、1 个删 96 个——
+      # 阈值 2~5 永远不触发，等于这道闸有一半是空的。所以只要有删除就拦。
+      # 批量删除/搬迁也要答一次。
+      # 起因：整理工作区目录（移走 3 个 _archive、归档一份报告）时这道闸没拦——
+      # 它只认 tools/lab/、dsh-memory/ 这几个目录，而那次动的是 tools/gh-login/_archive-20261102。
+      # 清理、归档、搬迁必然让路径消失，它们不一定碰知识资产目录，但同样在改变「我以后怎么做事」。
+      # 只把「曾经被 git 跟踪、现在磁盘上没了」的路径算删除——
+      # 光看 exists() 会把测试 fixture 里的相对路径也当成删除（2026-11-30 实测 4 个测试红）。
+      _cand = [p for p in _abs_files if not (Path(ROOT) / p).exists()]
+      _missing = []
+      if _cand:
+        try:
+          _g = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '--'] + _cand,
+                              capture_output=True, text=True, timeout=30)
+          _tracked = set((_g.stdout or '').split())
+          _missing = [p for p in _cand if p in _tracked]
+        except Exception:
+          _missing = []
+      _why = '这次改了知识资产'
+      if not _hit and _missing:
+        _hit = _missing
+        _why = f'这次删了/搬走了 {len(_missing)} 个路径'
+      if _hit:
+        _reason = getattr(a, 'skip_absorb', None)
+        if not _reason:
+          print(f'[FAIL:流程未走] {_why}，但没说知识吸收流程走没走：')
+          for h in _hit[:6]:
+            print(f'  · {h}')
+          print('  这是「会改变我以后怎么做」的文件（工具/路线库/规则/能力/整理归档）。')
+          print('  走过 → 加 --absorb-done')
+          print('  没走 → 加 --skip-absorb "<一句原因>"（会打印出来留痕）')
+          return 2
+        print(f'[知识吸收] 本次跳过，原因：{_reason}')
+      else:
+        print('[知识吸收] 本次没动知识资产、也没批量删除，不触发')
+
     # ── 0.5 改了 lab 工具就跑测试（2026-11-19 加）───────────────
     # 起因：给 tier_domains.py 加路线时，一次写成 6 元组、一次把元组插进字符串中间。
     # 两个错 py_compile 都照过，lab tier 只是「不渲染」或「r[0] 取到字符」，都不报错。
@@ -721,6 +1048,11 @@ def cmd_commit(a: argparse.Namespace) -> int:
 
     # ── 1. 暂存 ──────────────────────────────────────────────
     if a.files:
+      # 2026-11-30 修：先清空暂存区再按 --files 加。
+      # 起因：一次 --files 提交被「未跟踪文件」拦下（return 2），但 git add 已经执行了，
+      # 下次提交时那批文件还在暂存区，被顺手带进别的提交（bcfd2d1 把 tier_domains.py
+      # 混进了 dsh-evolve 的提交）。判据：--files 的意思就是「只有这些」。
+      run('reset', '--quiet', check=False)
       # 用 -A：路径既可以是文件也可以是目录，目录下的新增/修改/删除一并暂存。
       # 2026-11-13 修：原来用 `add --`，传目录时 git 报
       # `fatal: pathspec 'xxx' did not match any files`（未跟踪目录不在 index 里，
@@ -875,6 +1207,16 @@ def cmd_commit(a: argparse.Namespace) -> int:
         bdir.mkdir(parents=True, exist_ok=True)
         bout.unlink(missing_ok=True)
         run('bundle', 'create', str(bout), branch)
+        # 2026-11-23：bundle 是全量快照（约 80 MB/份），保留最近 3 份够防丢；
+        # 不清理时每次 commit 堆一份，backup/git 曾涨到 156 份 / 8.53 GB。
+        try:
+          olds = sorted(bdir.glob('*.bundle'), key=lambda p: p.stat().st_mtime, reverse=True)[3:]
+          for o in olds:
+            o.unlink(missing_ok=True)
+          if olds:
+            print(f'[bundle] 清掉 {len(olds)} 份旧快照（保留最近 3 份）')
+        except OSError:
+          pass
         print(f'[OK] {why}，跳过推送；已 bundle 备份 {bout}（{bout.stat().st_size:,} B）')
       except RuntimeError as exc:
         print(f'[WARN] {why}，跳过推送；但 bundle 备份失败：{exc}')
@@ -1383,6 +1725,32 @@ def cmd_ocr(a: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- cli
 
 
+CORE_SUBS = set(['add', 'asar', 'asr', 'browser', 'cdp', 'claims', 'commit', 'correction', 'deploy', 'desktop', 'dl', 'fact', 'find', 'list', 'log', 'memory-backup', 'memory', 'npmchart', 'now', 'ocr', 'onboard', 'outdated', 'pre', 'quoteaudit', 'recall', 'review', 'rework', 'selfcheck', 'sessions', 'since', 'test', 'tier', 'trash', 'wrap'])
+
+
+def _print_help(parser, core_only=True):
+  """分档帮助：默认只列常用子命令，`lab --all` 才全列。"""
+  group = parser._subparsers._group_actions[0]
+  subs = group.choices
+  help_map = {a.dest: (a.help or '') for a in getattr(group, '_choices_actions', [])}
+  core = sorted(k for k in subs if k in CORE_SUBS)
+  ext = sorted(k for k in subs if k not in CORE_SUBS)
+  print('用法: lab <子命令> [参数]     看某个子命令的细节：lab <子命令> --help')
+  print()
+  print('常用 %d 个：' % len(core))
+  for k in core:
+    print('  ' + k.ljust(16) + ' ' + help_map.get(k, '')[:64])
+  if not core_only:
+    print()
+    print('其余 %d 个（能力都在，只是用得少）：' % len(ext))
+    for k in ext:
+      print('  ' + k.ljust(16) + ' ' + help_map.get(k, '')[:64])
+  else:
+    print()
+    print('还有 %d 个用得少的子命令，看全部：lab --all' % len(ext))
+
+
+
 def build_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(prog='lab', description='工作区小工具（一次性的收成子命令）')
   sub = parser.add_subparsers(dest='cmd', required=True)
@@ -1420,7 +1788,11 @@ def build_parser() -> argparse.ArgumentParser:
                   help='跳过「改了 tools/lab/ 就跑 lab test」这道闸（默认跑，测试红就中止）')
   cm.add_argument('--allow-untracked', dest='allow_untracked', action='store_true',
                   help='显式 --files 且仓库里还有未跟踪文件时，跳过二次确认（非交互环境必须加）')
-  cm.add_argument('--subject', help='这次改动的「主语」（一句话），给了就在提交后真跑 lab sync 查六面，不给只提醒不查')
+  cm.add_argument('--subject', help='这次改动的「主语」（一句话），给了就在提交后真跑 lab sync 查七面，不给只提醒不查')
+  cm.add_argument('--absorb-done', dest='absorb_done', action='store_true',
+                  help='声明这次已经走过知识吸收流程（动了知识资产时必答）')
+  cm.add_argument('--skip-absorb', dest='skip_absorb', default=None, metavar='REASON',
+                  help='声明这次不走知识吸收，写一句原因（会打印出来留痕）')
   cm.set_defaults(func=cmd_commit)
 
   jr = sub.add_parser('journal', help='看动作记录，标出「有 start 没 done」的未完成项')
@@ -1462,6 +1834,13 @@ def build_parser() -> argparse.ArgumentParser:
   i23.add_argument('--json', action='store_true')
   i23.set_defaults(func=cmd_i23d)
 
+  fd = sub.add_parser('find', help='四层同时搜一个名字（工作区/repos/隐藏目录/DSH profile）——'
+                                  '只有四层全空才允许说「不存在」')
+  fd.add_argument('name', help='要找的名字片段（子串，不区分大小写，正反斜杠都行）')
+  fd.add_argument('--limit', type=int, default=8, help='每层最多列多少条，默认 8')
+  fd.add_argument('--quiet', action='store_true', help='只返回退出码，不打印（脚本用）')
+  fd.set_defaults(func=cmd_find)
+
   ci = sub.add_parser('ci', help='查某个 commit 的 CI 状态')
   ci.add_argument('sha', nargs='?', default='HEAD', help='commit sha，默认 HEAD')
   ci.add_argument('--wait', type=int, default=0, help='先等 N 秒让 CI 起来')
@@ -1471,6 +1850,20 @@ def build_parser() -> argparse.ArgumentParser:
   pl = sub.add_parser('plugins', help='列出 profile 里已装插件的版本 / 客户端 bundle / 描述')
   pl.add_argument('--profile', help='profile 目录，默认 ~/.dsh/profiles/desktop')
   pl.set_defaults(func=cmd_plugins)
+
+  od = sub.add_parser('outdated',
+                      help='列第三方插件的当前版本 vs npm 最新版（只报不升）')
+  od.add_argument('--profile', help='profile 目录，默认 ~/.dsh/profiles/desktop')
+  od.add_argument('--json', action='store_true', help='输出 JSON')
+  od.set_defaults(func=cmd_outdated)
+
+  ps = sub.add_parser('pluginsync',
+                      help='版本对账：自研插件源码 vs 发布仓库快照（只列差异不改）')
+  ps.add_argument('--snapshots', help='快照根目录，默认 repos/dafeiyu-lab/09-plugins')
+  ps.add_argument('--json', action='store_true', help='输出 JSON')
+  ps.add_argument('--check', action='store_true',
+                  help='有差异时退出码 1（给 wrap / CI 用）')
+  ps.set_defaults(func=cmd_pluginsync)
 
   oc = sub.add_parser('ocr', help='图片转文字（RapidOCR，本地离线，跑在 ocr-venv312 里）')
   oc.add_argument('image', help='图片路径（png/jpg/webp/bmp/tiff）')
@@ -1597,6 +1990,7 @@ def build_parser() -> argparse.ArgumentParser:
   tr.add_argument('--json', action='store_true', help='输出 JSON')
   tr.add_argument('--used', default='', metavar='域/代号', help='事后回写：这次实际选了哪条路线（只追加一行到 tier-picks.jsonl）')
   tr.add_argument('--note', default='', metavar='一句心得', help='配合 --used：这条路让我意外的地方（只在意外时写）')
+  tr.add_argument('--check', default='', metavar='判据', help='配合 --used：这次改动完成后怎么判断它成了（写成数字或命令）')
   # 经验链回写（2026-11-13）：lab.py 与 tier.py 是两层 argparse，这边不声明
   # 就 unrecognized——补声明 + cmd_tier 透传。上次只改了 tier.py 忘了这里，实测才暴露。
   tr.add_argument('--chain', choices=['record', 'deviate'],
@@ -1644,6 +2038,11 @@ def build_parser() -> argparse.ArgumentParser:
   rw = sub.add_parser('rework', help='返工审计：从会话原文捞「用户否定我上一句」的时刻，看我在哪儿被纠正')
   rw.set_defaults(func=cmd_rework)
 
+  ac = sub.add_parser('acheck', help='A 层痕迹：从会话原文反查「条款治的错」有没有发生过（第9条钟点 / 第8条引用）')
+  ac.add_argument('--days', type=float, default=1.0, help='最近几天，默认 1')
+  ac.add_argument('--json', action='store_true', help='输出 JSON')
+  ac.set_defaults(func=cmd_acheck)
+
   rc = sub.add_parser('recall', help='开工第一步：按任务自动提词并检索记忆库（0 命中退出码 1）')
   rc.add_argument('task', nargs='*', help='任务原话（建议整句贴）')
   rc.add_argument('--terms', nargs='+', help='手动指定检索词，跳过自动提词')
@@ -1683,6 +2082,11 @@ def build_parser() -> argparse.ArgumentParser:
   cd.add_argument('--wait', type=float, default=15.0, help='goto 等 readyState 的上限秒数')
   cd.add_argument('--await-promise', action='store_true', help='eval 时等 Promise 解析')
   cd.set_defaults(func=cmd_cdp)
+
+  br = sub.add_parser('browser', help='本机浏览器统一入口：启动/实例/取正文/等元素/填表/点击')
+  br.add_argument('bargs', nargs=argparse.REMAINDER,
+                  help='透传给 browser.py 的参数，如 open github / text / wait "#x"')
+  br.set_defaults(func=cmd_browser)
 
   dk = sub.add_parser('desktop', help='桌面输入：鼠标移动/点击、发按键（Win32，默认 dry-run，要 --yes）')
   dk.add_argument('action', choices=['pos', 'move', 'click', 'key'])
@@ -1753,6 +2157,43 @@ def build_parser() -> argparse.ArgumentParser:
   op.add_argument('--only', metavar='NAME', help='只看名字里含这个子串的插件')
   op.set_defaults(func=cmd_onboard)
 
+  wp = sub.add_parser('wrap', help='收尾一条龙：九项检查（选路回写/同步七面/索引新鲜/临时文件/未提交/决策日志/纠正记录/想做清单/引用审计）')
+  wp.add_argument('subject', help='这次任务的名字（名词短语，会传给 lab sync）')
+  wp.set_defaults(func=cmd_wrap)
+
+  tr2 = sub.add_parser('trash', help='删除的唯一入口：默认进回收站，--forever 才永久删（删完回回收站里核对）')
+  tr2.add_argument('paths', nargs='+', help='要删的文件或目录')
+  tr2.add_argument('--forever', action='store_true', help='永久删除（必须明说；默认只进回收站）')
+  tr2.add_argument('--dry', action='store_true', help='只报告会删什么、多大，什么都不动')
+  tr2.set_defaults(func=cmd_trash)
+
+  np2 = sub.add_parser('npmchart', help='npm 包下载量折线图：每日 + 累计双图，输出自包含 HTML（无外部依赖）')
+  np2.add_argument('packages', nargs='*', help='包名列表（默认三个自研插件）')
+  np2.add_argument('--days', type=int, default=30, help='看最近多少天（默认 30）')
+  np2.add_argument('--out', default=None, help='输出 HTML 路径（默认 自进化/npm-downloads.html）')
+  np2.set_defaults(func=cmd_npmchart)
+
+  ar = sub.add_parser('asr', help='本地语音转文字（sherpa-onnx + SenseVoice-Small，离线免费）')
+  ar.add_argument('audio', help='音频或视频文件（非 wav 会自动用 ffmpeg 转 16k mono）')
+  ar.add_argument('--json', action='store_true', help='输出 JSON（含时长/耗时/RTF）')
+  ar.add_argument('--threads', type=int, default=4, help='解码线程数（默认 4）')
+  ar.set_defaults(func=cmd_asr)
+
+  mb = sub.add_parser('memory-backup', help='核心记忆离线备份：拷到 E 盘并逐字节校验（纯本地，绝不联网）')
+  mb.add_argument('--to', default=str(ROOT / '备份' / 'memory-offline'), help='备份目录（默认 E:\\DS公作区\\备份\\memory-offline）')
+  mb.add_argument('--dry', action='store_true', help='只报告差异，不写文件')
+  mb.add_argument('--list', action='store_true', help='只看备份目录现状，不备份')
+  mb.set_defaults(func=cmd_memory_backup)
+
+  qa = sub.add_parser('quoteaudit', help='审计记忆里「用户原话」的引用：逐条回原始消息核对，找不到原文就报（防编造用户的话）')
+  qa.add_argument('--days', type=float, default=60, help='只看最近 N 天的会话（默认 60；0 = 全部）')
+  qa.add_argument('--limit', type=int, default=40, help='最多列几条')
+  qa.set_defaults(func=cmd_quoteaudit)
+  asn = sub.add_parser('asset-snapshot', help='资产快照：数每一类资产的文件数/体积，跟上次比 + 跟文档声称的数量比（掉太多报红）')
+  asn.add_argument('--update', action='store_true', help='更新快照（确认这次的数量是对的才用）')
+  asn.add_argument('--json', action='store_true', help='机器可读输出')
+  asn.set_defaults(func=cmd_asset_snapshot)
+
   import img as _img
   _img.register(sub)
   import memcheck as _mc
@@ -1763,6 +2204,8 @@ def build_parser() -> argparse.ArgumentParser:
   _route.register(sub)
   import capsnap as _capsnap
   _capsnap.register(sub)
+  import fetch as _fetch
+  _fetch.register(sub)
 
   return parser
 
@@ -1795,6 +2238,384 @@ def cmd_test(a: argparse.Namespace) -> int:
   print('$ ' + ' '.join(cmd))
   r = subprocess.run(cmd, cwd=str(ROOT), text=True, encoding='utf-8', errors='replace')
   return 0 if r.returncode == 0 else 1
+
+
+def cmd_wrap(a: argparse.Namespace) -> int:
+  r"""收尾一条龙：七项过一遍，报「还差哪几步」。
+
+  治的病（2026-11-25）：收尾第 4 步「补路线库」连续漏两次（DSH 桌面端更新那次、
+  SKILL.md 瘦身那次），两次都是用户提醒才补。靠记性修不了——「收尾」在我脑子里
+  等于「汇报完了」而不是「清单过完了」。改成命令：它报红，就不能说「做完了」。
+
+  十项：①选路回写 ②同步七面 ③索引新鲜 ④临时文件 ⑤未提交 ⑥决策日志 ⑦纠正记录 ⑧想做清单
+        ⑨引用审计（只读 quote-dirty 标记；2026-11-29 加，治「摘掉每轮跑之后变成靠我记得」）
+        ⑩完成声明对证据（调 claims.py；2026-12-01 加，知识吸收第⑦步的闸）
+        ⑪短期记忆标记（horizon=short 的完成了有没有改回 long；2026-12-01 加）
+  退出码：有 FAIL → 1；只有 WARN → 0。
+  """
+  import contextlib
+  import io as _io
+
+  subject = a.subject
+  rows = []  # (level, name, detail, fix)
+  today = datetime.now().strftime('%Y-%m-%d')
+
+  # ① 选路回写：今天有没有 `lab tier --used` 记录
+  sel = ROOT / '架构文档' / '路线库配套' / '选路记录.jsonl'
+  last_at = last_used = last_task = last_check = ''
+  if sel.is_file():
+    for line in reversed(sel.read_text(encoding='utf-8', errors='replace').splitlines()):
+      line = line.strip()
+      if not line:
+        continue
+      try:
+        rec = json.loads(line)
+      except json.JSONDecodeError:
+        continue
+      # 只认 pick 记录：`lab sync --acknowledge` 会写 event=skip 的行，它没有 used 字段
+      if rec.get('event') != 'pick':
+        continue
+      last_at = str(rec.get('at', ''))
+      last_used = str(rec.get('used', ''))
+      last_task = str(rec.get('task', ''))
+      last_check = str(rec.get('check', '') or '')
+      break
+  if last_at.startswith(today):
+    rows.append(('OK', '选路回写', '今天有记录：{0} / {1}'.format(last_used, last_task), ''))
+    # 判据（2026-12-01 加）：选路时写没写「怎么判断它成了」。
+    # 起因：SDD 那条视频——AI 看不全几万行代码，所以要先写做小得多的
+    # 抽象（判据），顺序定死。我原来只有事后验证（lab claims），开工
+    # 这一步是空的。这里不拦提交，只报「最新一条选路没带判据」。
+    if not last_check:
+      rows.append(('WARN', '选路判据',
+                   '最新一条选路没写「怎么判断它成了」：{0}'.format(last_used),
+                   'lab tier "<任务>" --used "<域/代号>" --check "<数字或命令>"'))
+  else:
+    rows.append(('FAIL', '选路回写',
+                 '今天没有 lab tier --used 记录（最后一条 {0}）'.format(last_at or '无'),
+                 'lab tier --used "<域>" <代号> --check "<判据>" --note "<这次学到什么>"'))
+
+  # ②③ 同步七面 + 索引新鲜（走 sync 模块，抓 stdout）
+  try:
+    import sync as _sync
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+      rc_sync = _sync.run('config', subject, check=True)
+    lines = [l for l in buf.getvalue().strip().splitlines() if l.strip()]
+    tail = lines[-1] if lines else '（sync 无输出）'
+    if rc_sync == 0:
+      rows.append(('OK', '同步七面', tail, ''))
+    else:
+      # 2026-11-26 补，2026-11-29 改成直击痛点：sync 的记忆面判据是**子串匹配**，
+      # 而记忆正文只有零散名词。所以 subject 写成「收尾」「自己做点想做的事」这类泛词，
+      # 必然一条都搜不到 —— 那不是「记忆没写」，是「搜的词不对」。
+      # 2026-11-29 实测：同一件事用「自己做点想做的事」FAIL，换成
+      # 「记忆引用断链 + selfcheck 第21组」立刻 OK。所以提示必须说清「写具体做了什么」。
+      hint = ('lab sync --type config --subject "<这次具体做了什么>"（名词短语，如 '
+              '"记忆引用断链|selfcheck"）')
+      hint += '\n' + '         注意：写「收尾」「做点想做的事」这类泛词，sync 按子串搜记忆必然 0 命中——'
+      hint += '那不是记忆没写，是查找词不对。换成这次实际改了什么再试。'
+      rows.append(('FAIL', '同步七面', tail, hint))
+
+    buf2 = _io.StringIO()
+    with contextlib.redirect_stdout(buf2):
+      rc_fresh = _sync.fresh_report()
+    if rc_fresh == 0:
+      rows.append(('OK', '索引新鲜', '索引都是最新的', ''))
+    else:
+      # 2026-11-29 修：原来只说「按上面 STALE 行里的怎么修」，但上面根本没打出来——
+      # 提示指向一个不存在的东西，等于没提示。改成把 sync 的 fix 行一起抓出来。
+      _lines = buf2.getvalue().splitlines()
+      stale, fixes = [], []
+      for _i, _l in enumerate(_lines):
+        if _l.startswith('[STALE]') or _l.startswith('[MISS]'):
+          stale.append(_l.strip())
+          if _i + 1 < len(_lines) and '怎么修：' in _lines[_i + 1]:
+            fixes.append(_lines[_i + 1].split('怎么修：', 1)[1].strip())
+      rows.append(('FAIL', '索引新鲜', '；'.join(stale) or '有索引过期',
+                   '；'.join(fixes) if fixes else '跑 lab sync --fresh 看具体哪一行过期'))
+  except Exception as e:  # noqa: BLE001  收尾检查本身不能把任务搞挂
+    rows.append(('WARN', '同步七面', 'sync 模块调用异常：{0}'.format(e),
+                 'lab sync --type config --subject "{0}"'.format(subject)))
+
+  # ④ 临时文件：.tmp 今天新增的 —— **从 WARN 升级成 FAIL**（2026-11-30 用户 m10857 授权）
+  # 升级理由：2026-11-30 一天里我跑了五次 wrap，每次都看到「.tmp 今天新增 3 个」的 WARN，
+  # 五次都没清，直到晚上 `.tmp` 涨到几十个。WARN 的意思是「你知道就行」，
+  # 但在实际行为上它等于「没人管」——我会忽略 WARN，不会忽略 FAIL。
+  # 白名单只放「被别的 lab 子命令读」的文件（判据：删了下次没得比）：
+  #   tier-baseline.json —— lab test 的基线，`lab.py:2031` 附近 TMP_TOOL_ARTIFACTS 同款
+  TMP_TOOL_ARTIFACTS = {'tier-baseline.json'}
+  tmp = ROOT / '.tmp'
+  if tmp.is_dir():
+    now = time.time()
+    fresh = []
+    for p in tmp.iterdir():
+      try:
+        if p.is_file() and (now - p.stat().st_mtime) < 86400:
+          if p.name in TMP_TOOL_ARTIFACTS:
+            continue
+          fresh.append(p.name)
+      except OSError:
+        continue
+    if fresh:
+      rows.append(('FAIL', '临时文件', '.tmp 今天新增 {0} 个：{1}{2}'.format(
+        len(fresh), ', '.join(sorted(fresh)[:4]), ' …' if len(fresh) > 4 else ''),
+        '确认没用了就进回收站：lab trash <path>（别用 rm / Remove-Item）'))
+    else:
+      rows.append(('OK', '临时文件', '.tmp 今天没有新增', ''))
+
+  # ⑤ 未提交
+  # 2026-11-29 补：运行时日志不算——journal.jsonl 每次 lab 调用都变，
+  # 每轮都报「未提交」就成了噪声，真正该提的改动反而被淹掉。
+  # 2026-11-29 补第二类：插件自己写的运行时快照（env_doctor 每次检查都刷），
+  # 它和 journal.jsonl 一样不是「我该提交的改动」。
+  # 2026-11-29 补第三类：体检脚本自己写的报告与审计输出（记忆体检报告、audit_ssot 的 json/md）。
+  # 判据跟上面一致——不是我手写的、每次自动生成、内容由脚本决定，就归运行时，不算「该提交的改动」。
+  RUNTIME_LOGS = {'tools/lab/journal.jsonl', '自进化/session-health-last.txt',
+                  'dsh-env-doctor/.plugin-snapshot.json', '自进化/记忆体检报告.md'}
+  RUNTIME_DIRS = ('自进化/audit/',)
+  r = subprocess.run(['git', 'status', '--short'], cwd=str(ROOT),
+                     capture_output=True, text=True, encoding='utf-8', errors='replace')
+  def _is_runtime(path):
+      return path in RUNTIME_LOGS or path.startswith(RUNTIME_DIRS)
+  dirty = [l for l in r.stdout.splitlines()
+           if l.strip() and not _is_runtime(l[3:].strip().replace('\\', '/'))]
+  if dirty:
+    rows.append(('FAIL', '未提交', '{0} 项改动没提交'.format(len(dirty)), 'lab commit'))
+  else:
+    rows.append(('OK', '未提交', '0 项', ''))
+
+  # ⑥ 决策日志：今天有没有更新
+  if DECISION_LOG.is_file():
+    log_day = datetime.fromtimestamp(DECISION_LOG.stat().st_mtime).strftime('%Y-%m-%d')
+    if log_day == today:
+      rows.append(('OK', '决策日志', '今天有更新', ''))
+    else:
+      rows.append(('FAIL', '决策日志', '今天没有新条目（最后修改 {0}）'.format(log_day),
+                   'lab log --mark <commit>'))
+  else:
+    rows.append(('WARN', '决策日志', '文件不存在：{0}'.format(DECISION_LOG), ''))
+
+  # ⑦ 纠正记录：今天被纠正过没有、记了没有
+  # 工具无法知道「今天有没有被用户纠正」，所以这条只问不判——放 WARN 不放 FAIL。
+  # 判成 FAIL 的话，没被纠正的日子也会红，红了就会被我忽略，闸门就废了。
+  try:
+    hit_today = False
+    if CORRECTIONS.is_file():
+      for _line in CORRECTIONS.read_text(encoding='utf-8').splitlines():
+        _line = _line.strip()
+        if not _line:
+          continue
+        try:
+          if json.loads(_line).get('date') == today:
+            hit_today = True
+            break
+        except Exception:  # noqa: BLE001  坏行跳过，别让一条烂记录卡住收尾
+          continue
+    if hit_today:
+      rows.append(('OK', '纠正记录', '今天有记录', ''))
+    else:
+      rows.append(('WARN', '纠正记录',
+                   '今天 corrections.jsonl 没有新条目',
+                   '回想今天有没有被用户纠正/推翻过——有就 '
+                   'lab correction add --said "<原话>" --was "<我原来怎么想>" --now "<改成什么>"；'
+                   '确实没有就忽略这条'))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', '纠正记录', '读取异常：{0}'.format(e), ''))
+
+  # ⑧ 想做清单：自己闲着时想做但没做的事。不是欠账，永远不报 FAIL
+  # 判据：想不想做是自由（2026-11-29 用户提议定时任务时定），只提醒「有得挑」。
+  # 若判 FAIL，收尾会变成「必须做完才准收工」，清单就成了 KPI。
+  try:
+    wish = ROOT / '自进化' / '想做清单.md'
+    if wish.is_file():
+      n_wish = len(re.findall(r'^### \d+\. ', wish.read_text(encoding='utf-8'), re.M))
+      if n_wish:
+        rows.append(('OK', '想做清单',
+                     '还有 {0} 件自己想做没做的（不算欠账，做不做随我）'.format(n_wish),
+                     '想接着做就挑一件：{0}'.format(wish)))
+      else:
+        rows.append(('OK', '想做清单', '当前是空的——空着也行，不用硬加', ''))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', '想做清单', '读取异常：{0}'.format(e), ''))
+
+  # ⑨ 引用审计：只读一个标记文件（O(1)），有新的「用户原话」声称才提示跑 quoteaudit。
+  # 来源：2026-11-29 用户 m05099 否掉「每轮跑 8.7 秒」，但摘掉闸门后变成「靠我记得」——
+  # 两边都不对。正确做法是让写入动作自己留痕（dsh-memory 的 markQuoteDirty），
+  # 收尾只花读一个文件的时间，有变化才跑重检查。永不 FAIL（没核不是错，是待办）。
+  try:
+    qd = Path.home() / '.dsh' / 'memory' / 'quote-dirty'
+    if qd.is_file():
+      _lines = [ln for ln in qd.read_text(encoding='utf-8', errors='replace').split('\n') if ln.strip()]
+      if _lines:
+        rows.append(('WARN', '引用审计',
+                     '有 {0} 条新的「用户原话」写入还没核过'.format(len(_lines)),
+                     '跑一次：lab quoteaudit（跑完会自动清掉标记）'))
+      else:
+        rows.append(('OK', '引用审计', '标记是空的', ''))
+    else:
+      rows.append(('OK', '引用审计', '没有新的引用声称（不用跑 quoteaudit）', ''))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', '引用审计', '读取标记异常：{0}'.format(e), ''))
+
+  # ⑩ 完成声明对证据（知识吸收第⑦步，2026-12-01 加）
+  # 为什么挂在 wrap：用户 2026-11-28 批准 claims 当第七步时说过「做完了是最后的说辞」——
+  # 它该挂在一个动作上（说「做完了」之前），而不是靠我记得。原来它没有位置，等于没有。
+  # 判据沿用 claims.py 自己的：全对上 → OK；有对不上 → FAIL；今天没有声明段 → OK（没声明就没得对）。
+  try:
+    _r = subprocess.run(
+        [sys.executable, str(ROOT / 'tools' / 'lab' / 'claims.py')],
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+    _out = (_r.stdout or '') + (_r.stderr or '')
+    if '没有日志段' in _out:
+      rows.append(('OK', '完成声明', '今天没有要核对的完成声明', ''))
+    elif _r.returncode == 0:
+      _last = [ln for ln in _out.strip().splitlines() if ln.strip()]
+      rows.append(('OK', '完成声明', _last[-1].strip()[:70] if _last else '全部对上证据', ''))
+    else:
+      rows.append(('FAIL', '完成声明', '有完成声明对不上证据',
+                   '单独跑一次 lab claims 看是哪几条'))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', '完成声明', 'claims 调用异常：{0}'.format(e), 'lab claims'))
+
+  # (11) 短期记忆标记有没有撤（2026-12-01 加，六项体检第 3 项的结论）
+  # 为什么挂这里：horizon=short 的条目「不管多长都全文注入、不占 5/5 竞争位」，
+  # 但「任务做完改回 long」全靠我记得，靠自觉的不是闸。收尾必然经过 wrap，所以挂这里。
+  # 判据只看标题区（前 30 字）：含「已完成」才算没撤；写「进行中」的不算。
+  try:
+    _mp = os.path.expanduser('~/.dsh/memory/memories.json')
+    with open(_mp, encoding='utf-8') as _f:
+      _db = json.load(_f)
+    _ms = _db.get('memories', _db) if isinstance(_db, dict) else _db
+    _stale = []
+    _shortn = 0
+    for _m in _ms:
+      if _m.get('horizon') != 'short':
+        continue
+      _shortn += 1
+      _head = (_m.get('content') or '')[:30]
+      if '已完成' in _head:
+        _stale.append(_m.get('id') or '?')
+    if _stale:
+      rows.append(('WARN', '短期标记', '{0} 条已完成的还挂着 horizon=short'.format(len(_stale)),
+                   'memory_update(id, horizon="long") 撤掉：' + ','.join(_stale[:3])))
+    else:
+      rows.append(('OK', '短期标记', 'horizon=short 的 {0} 条都没标「已完成」'.format(_shortn), ''))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', '短期标记', '读记忆失败：{0}'.format(e), ''))
+
+  # (12) 自问自答：我在回复里「回答：」一个不存在的提问（2026-12-01 加，当天真事故）
+  # 事故形状：20:37 我写「回答：都不是主用户…」，但用户从没问过那个问题——我先虚构了
+  # 提问再自答，还写进了 5/5 记忆。quoteaudit 查的是「记忆里带引号的引文」，管不到这个。
+  # 判据：assistant 消息以应答标记开头，而最近一条真用户消息里没有问号 → 可疑，列出来核。
+  # 为什么不阻断：回答系统消息/工具结果也可能用这个开头，报出来让人核比硬判更稳。
+  try:
+    import session_grep as _sg
+    import time as _tm
+    _cut = (_tm.time() - 86400) * 1000  # 只看最近 1 天，够覆盖本轮会话
+    _marks = ('回答：', '回答:', '用户问：', '用户问:', '你问：', '你问:', '他问：', '他问:')
+    _hits = []
+    for _sp in _sg.session_files():
+      try:
+        if _sp.stat().st_mtime * 1000 < _cut:
+          continue
+      except OSError:
+        continue
+      _prev = ''
+      for _rec in _sg.iter_records(_sp):
+        if _rec.get('type') == 'user/message':
+          if _sg.is_real_user_message(_rec):
+            _prev = _sg.message_text(_rec) or ''
+          continue
+        _txt = (_sg.message_text(_rec) or '').lstrip()
+        # 消息开头常带 Markdown 标记（** / # / > / -），先剥干净再判
+        # 为什么要剥：2026-12-01 20:37 那条真样本开头是「**回答：…」，
+        # 旧写法 startswith('回答：') 直接漏掉——检查不能变红就是假检查。
+        _q = _txt
+        while _q[:1] and _q[:1] in '*#>- \t':
+          _q = _q[1:]
+        _head12 = _q[:12]
+        # 判据只能用 startswith：2026-12-01 实测「'回答' in _head12[:6]」把
+        # 「我先回答第 28 条那个问题…」也当成自答（前 6 字含「回答」），属误报。
+        # 真信号是消息**以**应答标记开头（剥掉 Markdown 前缀之后）。
+        _is_ans = _head12.startswith('回答') or any(_head12.startswith(_mk) for _mk in _marks)
+        if _is_ans and '？' not in _prev and '?' not in _prev:
+          _hits.append((_sg.fmt_time(_rec.get('time')), _sp.stem[:8], _q[:44]))
+    if _hits:
+      rows.append(('WARN', '自问自答', '{0} 处「应答标记」前面没有带问号的用户消息'.format(len(_hits)),
+                   '先看：' + ' | '.join(h[2] for h in _hits[:2])))
+    else:
+      rows.append(('OK', '自问自答', '没有「回答：」开头但没对应提问的回复', ''))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', '自问自答', '检查异常：{0}'.format(e), ''))
+
+  # (13) SKILL.md 体积：`read` 工具单次上限 2000 行，超了我就读不完自己最重要的文件
+  # （2026-12-01 加，A/B/C 分层前先立的闸）。读一个 1377 行的文件 <10ms，不用按变化频率
+  # 做条件化——那不是省钱，是给自己留一个「这轮没查」的借口。
+  try:
+    _skp = os.path.join('E:\\DS公作区', 'dsh-workflow-skill', 'skills', 'workflow', 'SKILL.md')
+    if not os.path.isfile(_skp):
+      rows.append(('WARN', 'SKILL.md 体积', '找不到文件：{0}'.format(_skp), ''))
+    else:
+      _skn = sum(1 for _ in open(_skp, encoding='utf-8', errors='replace'))
+      _skb = os.path.getsize(_skp)
+      _skd = '{0} 行 / {1} KB'.format(_skn, _skb // 1024)
+      if _skn > 1900 or _skb > 280000:
+        rows.append(('FAIL', 'SKILL.md 体积', _skd + ' —— 超线了，读一次就要截断',
+                     '先合并重复条目 / 把细则挪进 C 层，再往里加东西'))
+      elif _skn > 1800 or _skb > 260000:
+        rows.append(('WARN', 'SKILL.md 体积', _skd + ' —— 离 2000 行上限不到 200 行', ''))
+      else:
+        rows.append(('OK', 'SKILL.md 体积', _skd, ''))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', 'SKILL.md 体积', '检查异常：{0}'.format(e), ''))
+
+  # 引用审计（lab quoteaudit）**故意不挂在 wrap 里**：2026-11-29 用户 m05099 定的判据是
+  # 「是不是我说的话，我能认出来，只有当我认不出来的时候你才有必要这么做」。记忆是低频
+  # 变化的（一天几十条），wrap 是每次收尾都跑（一天十几次）——低频变化 × 高频检查 = 大多
+  # 数时候在重复检查同一份没变的东西，8.7 秒换来的新信息接近零。而且用户认我编的话是 0 秒，
+  # 我要 8.7 秒，用慢的替代快的是浪费。正确的频率：**写了带「用户原话」的记忆之后跑一次**
+  # + 一周一次兜底，不当每轮安检。
+
+  # (12) A 层痕迹（2026-12-04 加）
+  # 为什么：A 层 14 条每轮注入，但「在注入里」不等于「读到」、更不等于「遵守」——
+  # 12-04 一整天空转（第 12 条治的就是它）、编造指令（第 3 条）、说「昨天」（第 9 条），
+  # 条款当时就在我面前。所以这里不检查「我读没读」（读没读不可观测），查的是
+  # 「条款治的那些错有没有被写下来」——会话日志是客观的，写下去的字改不了。
+  # 只扫 FAIL 级（时间词）；第 8 条引用类误报多，要单独跑 `lab acheck` 才看。
+  # 判 FAIL 的理由：第 9 条是硬规则，说了「昨天/上周」却没指出日期来源就是编日期。
+  try:
+    sys.path.insert(0, str(ROOT / 'tools' / 'lab'))
+    from acheck import scan as _acheck_scan
+    _ah = [h for h in _acheck_scan(days=1.0) if h['level'] == 'FAIL']
+    if _ah:
+      rows.append(('FAIL', 'A层痕迹',
+                   '今天有 {0} 处时间词没指出日期来源'.format(len(_ah)),
+                   '跑 lab acheck 看原句；确认是「引号里转述」还是真在编日期'))
+    else:
+      rows.append(('OK', 'A层痕迹', '今天没有「说了时间词却没来源」', ''))
+  except Exception as e:  # noqa: BLE001
+    rows.append(('WARN', 'A层痕迹', 'acheck 调用异常：{0}'.format(e), 'lab acheck'))
+
+  # 输出
+  print('lab wrap  收尾检查  subject={0}'.format(subject))
+  print('-' * 64)
+  for level, name, detail, fix in rows:
+    print('[{0:<4}] {1:<8} {2}'.format(level, name, detail))
+    if fix:
+      print('         怎么补：{0}'.format(fix))
+  print('-' * 64)
+  fails = [r for r in rows if r[0] == 'FAIL']
+  warns = [r for r in rows if r[0] == 'WARN']
+  if fails:
+    print('结论：还差 {0} 步——{1}'.format(len(fails), '、'.join(r[1] for r in fails)))
+    return 1
+  if warns:
+    print('结论：必做项都过了，{0} 处提醒（{1}）自己看一眼'.format(
+      len(warns), '、'.join(r[1] for r in warns)))
+    return 0
+  print('结论：全部检查项都过了，可以说明「做完了」。')
+  return 0
 
 
 def cmd_health(a: argparse.Namespace) -> int:
@@ -1908,7 +2729,7 @@ def _sync_remind(staged: list[str] | None, subject: str | None = None) -> None:
   print('[同步] 本次改动涉及：')
   for ctype, label in hints:
     print(f'   · {label} → lab sync --type {ctype} --subject "<主语>"')
-  print('   → 这次**没查**六面齐不齐（不知道主语）。加 --subject "<一句话>"，下次提交我就真查。')
+  print('   → 这次**没查**七面齐不齐（不知道主语）。加 --subject "<一句话>"，下次提交我就真查。')
 
 
 LOG_GRACE_SECONDS = 1800   # 提交前半小时内写过日志，就算这次记过了
@@ -2060,6 +2881,19 @@ def cmd_rework(a: argparse.Namespace) -> int:
     print(f'[ERROR] 找不到 {script}', file=sys.stderr)
     return 2
   return _sp.run([sys.executable, str(script)]).returncode
+
+
+def cmd_acheck(a: argparse.Namespace) -> int:
+  """A 层痕迹：转调同目录的 acheck.py。"""
+  import subprocess as _sp
+  script = Path(__file__).resolve().with_name('acheck.py')
+  if not script.is_file():
+    print(f'[ERROR] 找不到 {script}', file=sys.stderr)
+    return 2
+  cmd = [sys.executable, str(script), '--days', str(a.days)]
+  if a.json:
+    cmd.append('--json')
+  return _sp.run(cmd).returncode
 
 
 def cmd_session_age(a: argparse.Namespace) -> int:
@@ -2281,6 +3115,17 @@ def cmd_cdp(a: argparse.Namespace) -> int:
   return _sp.run(cmd).returncode
 
 
+def cmd_browser(a: argparse.Namespace) -> int:
+  """浏览器统一入口：转调同目录的 browser.py（启动/实例/取正文/等元素/填表/点击）。"""
+  import subprocess as _sp
+  script = Path(__file__).resolve().with_name('browser.py')
+  if not script.is_file():
+    print(f'[ERROR] 找不到 {script}', file=sys.stderr)
+    return 2
+  cmd = [sys.executable, str(script)] + list(a.bargs)
+  return _sp.run(cmd).returncode
+
+
 def cmd_desktop(a: argparse.Namespace) -> int:
   """桌面输入：转调同目录的 desktop.py（P3 的另一半：真鼠标/键盘）。"""
   import subprocess as _sp
@@ -2344,6 +3189,8 @@ def cmd_tier(a: argparse.Namespace) -> int:
     cmd.extend(['--used', a.used])
   if getattr(a, 'note', ''):
     cmd.extend(['--note', a.note])
+  if getattr(a, 'check', ''):
+    cmd.extend(['--check', a.check])
   if getattr(a, 'chain', ''):
     cmd += ['--chain', a.chain]
     for _k in ('name', 'tags', 'how', 'crit', 'tier', 'commit', 'file', 'reason'):
@@ -2402,6 +3249,160 @@ def cmd_selfcheck(a: argparse.Namespace) -> int:
   return r.returncode
 
 
+def _run_json(script: Path, extra: list[str]):
+  """跑子脚本，把 stdout 解析成 JSON。返回 (对象或 None, 错误说明, 退出码)。
+
+  2026-11-27 从 cmd_pre 内部提到模块级。起因：`lab pre` 的记忆段长期只报
+  「JSON 解析失败 … rc=1 | stdout 前 160 字: ''」，看不出真因；手动跑
+  recall.py 才看到 `UnicodeEncodeError: 'gbk' codec can't encode '\xa5'`
+  （记忆里有一条含半角 ¥ 的规则，子进程 print 到管道时跟控制台走 GBK）。
+
+  两条约束：
+    · env 钉死 PYTHONIOENCODING=utf-8 —— 别让子进程继承控制台编码；
+    · 解析失败时必须带出 stderr —— 只报 rc 和 stdout 等于把线索藏了。
+
+  提成模块级是为了可测：闭包里的逻辑，测试只能看到「输出乱码」。
+  """
+  env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
+  try:
+    r = subprocess.run([sys.executable, str(script), *extra],
+                       capture_output=True, text=True,
+                       encoding='utf-8', errors='replace', timeout=120, env=env)
+  except Exception as e:  # noqa: BLE001
+    return None, f'[跑不起来] {type(e).__name__}: {e}', 2
+  raw = r.stdout or ''
+  err = (r.stderr or '').strip()
+  try:
+    return json.loads(raw), err, r.returncode
+  except Exception as e:  # noqa: BLE001
+    return None, (f'[JSON 解析失败] {type(e).__name__}: {e} | rc={r.returncode}'
+                  f' | stdout 前 160 字: {raw[:160]!r}'
+                  f' | stderr 末 200 字: {err[-200:]!r}'), 2
+
+
+def _log_prior_art_miss(task: str) -> None:
+  r"""查不到历史时记一笔，攒成验收集。
+
+  为什么记：现在判断「该不该上向量检索」缺的不是技术，是**参考答案**。
+  只有漏报被记下来、事后被证实「其实有」，才知道漏的原因到底是
+  「词对不上」还是「换了说法」——前者靠改匹配，后者才需要语义检索。
+  没有这本账，加什么都是凭感觉调参（见路线「调参调了好几轮，先问是不是判据错了」）。
+
+  格式：一行一个 JSON，追加写。字段 task / ts / hits。
+  人工核对方式：事后发现某次其实记过，就往同一条加 `"actually": true`。
+  """
+  try:
+    import json as _json
+    import datetime as _dt
+    # 测试环境不记账：lab test 里有 12 个用例会调 cmd_pre，
+    # 每调一次都记一笔，把生产账本写满了同名记录（2026-11-29 实测 12 条重复）。
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("LAB_TESTING"):
+      return
+    p = ROOT / "自进化" / "prior-art-misses.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    t = (task or "").strip()[:200]
+    today = _dt.date.today().isoformat()
+    # 同一任务词同一天只记一次：反复 pre 同一句话不该刷屏
+    if p.exists():
+      for L in p.read_text(encoding="utf-8").splitlines():
+        if not L.strip():
+          continue
+        try:
+          old = _json.loads(L)
+        except Exception:
+          continue
+        if old.get("task", "").strip() == t and str(old.get("ts", "")).startswith(today):
+          return
+    rec = {"ts": _dt.datetime.now().isoformat(timespec="seconds"), "task": t, "hits": 0}
+    with p.open("a", encoding="utf-8", newline="\n") as f:
+      f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+  except Exception:
+    # 记账失败不能影响开工检查本身
+    pass
+
+
+def _prior_art_hits(task: str, limit: int = 8):
+  r"""扫三个「以前写过什么」的来源，返回 [(score, label, name, lineno, text)]。
+
+  为什么不止扫决策日志（2026-11-29 用户要求）：当晚的教训是「决定写在决策日志、
+  方案写在知识库、机制写在架构文档」，只接一个来源，另外两个就还是会漏。
+
+  为什么全扫而不是只看标题：结论经常埋在正文中间（例：11-28 那条「DSH 都自带」
+  在决策日志第 6233 行，前面几千行都无关）。
+
+  性能：三个来源合计约 2.5 MB（决策日志 585 KB + 知识库 1.6 MB / 135 个 md +
+  架构文档 0.3 MB / 32 个 md），逐行 `in` 判断实测 0.2-0.4 秒，不需要建索引。
+  """
+  words = re.findall(r"[\u4e00-\u9fff]{3,}", task or "")[:10]
+  words += re.findall(r"[A-Za-z0-9_\-]{3,}", task or "")[:6]
+  words = list(dict.fromkeys(words))
+  if not words:
+    return []
+
+  # 每源配额不同：决策日志是「我做过什么」最直接的来源，给 4 条；
+  # 知识库/架构文档各 2 条。2026-11-29 实测：给决策日志 3 条时，
+  # 11-28 那条说出结论的（只命中 1 个词、分数排第 4）被 6218/6224/6225 挤掉了。
+  SOURCES = [
+    ("决策日志", ROOT / "自进化" / "决策日志.md", 1.00, 4),
+    ("知识库",   ROOT / "知识库",               0.85, 2),
+    ("架构文档", ROOT / "架构文档",             0.70, 2),
+  ]
+
+  # 结论信号词：这些词出现，说明这一行大概率是「结论/判据/别再做」，
+  # 而不是「过程记录」。2026-11-29 实测：只按关键词重合度排，
+  # 11-28 那条「发现 DSH 都自带、12-01 第一件事不是下载」永远排在后面
+  # （它讲的是「别下了」，跟任务词「装 ASR」天然重合少）——四次调配额都没救回来。
+  CONCLUSION = ('不用再', '都自带', '自带的', '已经装', '已经做', '已经写', '没必要',
+                '结论是', '所以别', '别再', '不需要', '作废', '改成', '推翻', '错了')
+
+  def score_line(line: str) -> float:
+    # 大小写不敏感：11-28 那条写的是小写 `speech-to-text-sensevoice`，
+    # 任务词里是 `SenseVoice`，大小写敏感会漏（2026-11-29 实测漏了）。
+    ll = line.lower()
+    hit = [w for w in words if w.lower() in ll]
+    if not hit:
+      return 0.0
+    # 长词门槛 5→4：任务词短的时候（例「女声音色」只有 4 个字）凑不出两个关键词，
+    # 5 字符门槛会把整件事漏掉（2026-11-29 实测：问女声一条都没列）。
+    long_hit = [w for w in hit if len(w) >= 4]
+    if len(hit) < 2 and not long_hit:
+      return 0.0
+    score = len(hit) + (0.5 if long_hit else 0.0)
+    if any(c in line for c in CONCLUSION):
+      score += 2.5
+    return score
+
+  results = []
+  for label, path, weight, quota in SOURCES:
+    if path.is_file():
+      files = [(path, path.name)]
+    elif path.is_dir():
+      files = [(f, f.name) for f in sorted(path.rglob("*.md"))
+               if "备份" not in f.parts and ".tmp" not in f.parts]
+      # 知识库里有决策日志的副本，内容是同一份，列出来只是重复（2026-11-29 实测）
+      if label != "决策日志":
+        files = [(f, n) for f, n in files if f.stem != "决策日志"]
+    else:
+      continue
+    per_file = []
+    for f, name in files:
+      try:
+        text = f.read_text(encoding="utf-8", errors="ignore")
+      except OSError:
+        continue
+      for i, line in enumerate(text.split("\n"), 1):
+        s = score_line(line)
+        if s > 0 and line.strip():
+          per_file.append((s * weight, label, name, i, line.strip()[:100]))
+    per_file.sort(key=lambda x: -x[0])
+    # 每源最多 3 条：2 条时 11-28 那条最关键的被 6218/6224 挤掉了（2026-11-29 实测）
+    results.extend(per_file[:quota])
+
+  results.sort(key=lambda x: -x[0])
+  return results[:limit]
+
+
+
 def cmd_pre(a: argparse.Namespace) -> int:
   """开工前三合一：recall（记忆）+ tier（档位/路线）+ selfcheck（机制一致）。
 
@@ -2441,20 +3442,24 @@ def cmd_pre(a: argparse.Namespace) -> int:
     print('任务：（没给任务词——只查机制一致性）')
   print()
 
-  def _run_json(script: Path, extra: list[str]):
-    """跑子脚本，把 stdout 解析成 JSON。返回 (对象或 None, 错误说明, 退出码)。"""
-    try:
-      r = subprocess.run([sys.executable, str(script), *extra],
-                         capture_output=True, text=True,
-                         encoding='utf-8', errors='replace', timeout=120)
-    except Exception as e:  # noqa: BLE001
-      return None, f'[跑不起来] {type(e).__name__}: {e}', 2
-    raw = r.stdout or ''
-    try:
-      return json.loads(raw), (r.stderr or ''), r.returncode
-    except Exception as e:  # noqa: BLE001
-      return None, (f'[JSON 解析失败] {type(e).__name__}: {e} | rc={r.returncode}'
-                    f' | stdout 前 160 字: {raw[:160]!r}'), 2
+  # ── 0. 以前写过：三个来源一起查（自动，不靠我想起来）────────────
+  if task:
+    pa = _prior_art_hits(task)
+    if not pa:
+      # 不硬凑：词太少时匹配不出来，说清楚比给一堆假的强
+      print('【以前写过】（这次没查出相关历史——任务词太短时可能漏，'
+            '想让我查的话多说几个关键词）')
+      print()
+      _log_prior_art_miss(task)
+    if pa:
+      print(f'【以前写过】这件事前后记过 {len(pa)} 处——先读，别直接动手：')
+      for _sc, label, name, ln, txt in pa:
+        where = label if label == '决策日志' else f'{label}/{name}'
+        print(f'   [{where}:{ln}]  {txt[:100]}')
+      print('   ↑ 里面可能已经写着结论 / 踩过的坑 / 「不用再做」。')
+      print('   （三个来源都搜了：决策日志＝做过什么，知识库＝学过什么，架构文档＝机制是什么）')
+      print()
+
 
   bad = 0
 
@@ -2498,22 +3503,39 @@ def cmd_pre(a: argparse.Namespace) -> int:
     opts = tj.get('opts') or []
     if opts:
       print('【路线】')
+      # 2026-11-30 修：原来总共只印 40 条，一个域（如「自我体检」有 25 条）
+      # 就能把配额吃光，后面的域根本露不出来。实测：查「改机制前先查现状」时
+      # 「长期机制」域的 A（先盘已有机制再设计）明明命中，却因为排在第二个域
+      # 之外而没显示——我以为路线库没有，其实有。
+      # 改成：每域最多 8 条 + 总上限 40 + 末尾报「还有几个域没展开」。
       printed = 0
+      shown_doms = 0
       for o in opts:
         if printed >= 40:
           break
         dom = o.get('domain') or '?'
         print(f'  [{dom}]')
+        shown_doms += 1
+        per_dom = 0
+        total_rows = len(o.get('routes') or [])
         for r in (o.get('routes') or []):
-          if printed >= 40:
+          if printed >= 40 or per_dom >= 8:
             break
           code = r.get('code') or '?'
           name = r.get('name') or ''
           print(f'    {code}. {name}'[:120])
           printed += 1
+          per_dom += 1
+        if per_dom < total_rows:
+          print(f'    … 该域还有 {total_rows - per_dom} 条，用 `lab tier "<任务>"` 看全')
+      if shown_doms < len(opts):
+        print(f'  （共命中 {len(opts)} 个域，只展开了前 {shown_doms} 个）')
     else:
       print('【路线】（这次没命中任何域——可能是新一类任务，该加域或补词）')
-  print()
+  # 2026-12-01 用户 m13962 定：候选路线库要和自己的想法配合用，不是走过场。
+  # 无条件打印（降级路径上 shown_doms 没定义，放 if 里会 UnboundLocalError）
+    print('候选路线是目录不是轨道：经过 ≠ 必须采纳。不采纳就写一句为什么（§0.4）。')
+    print()
 
   # ── 3. 机制一致性 ───────────────────────────────────────
   report, sc_err, _ = _run_json(lab.parent / 'selfcheck.py', ['--json'])
@@ -2564,6 +3586,16 @@ def cmd_pre(a: argparse.Namespace) -> int:
   print(f'耗时 {time.time() - t0:.1f}s   ·   下一步：写一行组合理由再动手'
         f'（选 A 因为…；不选 B 因为…；A 的结论让 C 不用做）')
   print('期限：两天内没被用过 → 判它没通过，砍掉（2026-11-09 用户定：验证式期限不要定太久）')
+  print('流程判断：这次会改变我以后怎么做（改规则 / 工具 / 路线 / 机制）就必须走知识吸收七步；「这次没有外部知识」不是免检理由（2026-11-30 用户纠正过两次）')
+  print('开工三句（2026-12-02 用户 m18010 提议 / m18015 批准）：'
+        '我理解的任务是 X｜打算分 Y 步做｜验收标准是 Z')
+  print('  分档：T1/T2 说三句直接干；T3/T4 说三句＋列步骤，人在场才等确认，'
+        '不在场就按步骤做边做边报；只有人能验的（审美/价值/范围）先对齐再动手')
+  print('  并行度（写「Y 步」时顺手答，2026-12-02 用户第二次问「怎么都不用智能体」后加的）：'
+        '这几步里有没有 ≥2 步互不依赖（无先后、不改同一个文件）？')
+  print('   有 → 说一句「第 a/b 步可以同时做」，再判断值不值得开 Agent Teams'
+        '（形状：同时/分别/各自/独立/多文件/多仓库/≥2 个只读视角）；'
+        '没有 → 明说「串行」。两个答案都合法，唯一错的是没问过就默认单干')
   return 0 if bad == 0 else 1
 
 
@@ -2662,6 +3694,336 @@ def cmd_since(a: argparse.Namespace) -> int:
   print(f'{human}　{start.isoformat()}（周{wd[start.weekday()]}） → '
         f'{today.isoformat()}（周{wd[today.weekday()]}）')
   return 0
+
+
+def cmd_asset_snapshot(a: argparse.Namespace) -> int:
+    """数每类资产的文件数与体积，跟上次比 / 跟文档声称的数量比。
+
+    2026-11-29 立：维护流程第 0 步写着「某类资产的文件数 / 体积跳变」是触发条件，
+    但**没有工具真的在数**——`大肥鱼表情包/` 从 715 张掉到 38 张，流程一次没响。
+    这个子命令就是让那句判据变成一次真实的数。
+
+    两种比较：
+    - **跟上次比**：掉超 20% 或少了 20 个文件 → `[LOST]`
+    - **跟文档声称的数量比**：实际 < 声称 × 0.8 → `[GAP]`（第一次跑就能抓到）
+    """
+    from asset_snapshot import main as _as_main
+    argv: list[str] = []
+    if a.update:
+        argv.append('--update')
+    if a.json:
+        argv.append('--json')
+    return _as_main(argv)
+
+
+def cmd_quoteaudit(a: argparse.Namespace) -> int:
+  """记忆里写「用户原话：「X」」的地方，X 要能在原始消息里找到。
+
+  为什么查记忆、不查回复：试过查回复，结构上抓不到（真错是「用户说：…」后面
+  不带引号的转述，正则区分不了哪句是编的）。记忆不一样——错了会污染之后每一
+  个会话，而且引号是明确引用，可以和原始消息逐字比。
+  """
+  import quoteaudit as _qa
+  return _qa.main(['--days', str(a.days), '--limit', str(a.limit)])
+
+
+def cmd_memory_backup(a: argparse.Namespace) -> int:
+    """核心记忆离线备份。
+
+    触发信号（用户说什么时跑它）：
+      「备份记忆」「备份一下记忆」「记忆备份」「把你那个记忆存一份」
+
+    为什么要有：`~/.dsh/memory/` 在 C 盘（Disk1），工作区在 E 盘（Disk0）——
+    **两块不同物理 SSD**，所以拷到 E 盘是真实的冗余，不是同盘复制。
+    用户 2026-11-28 明确：**这部分核心隐私绝不上网**（连私有仓库也不传），
+    所以它的备份路径只能是本地。
+
+    验收标准（不是退出码 0）：
+      每个文件都做 sha256 比对，`[OK]` 才算过；任何一个 `[MISMATCH]` 就报 fail。
+
+    边界：只保证「本机有两份」，不保证「另一台电脑能读到」——那是便携包（tools/portable）的事。
+    """
+    from pathlib import Path as _P
+    import hashlib as _hl
+    import shutil as _sh
+    import datetime as _dt
+
+    src_dir = _P.home() / '.dsh' / 'memory'
+    dst_dir = _P(a.to)
+    files = ['memories.json', 'user.md', 'identity.md']
+
+    def _sha(p: _P) -> str:
+        h = _hl.sha256()
+        with open(p, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+        return h.hexdigest()
+
+    if a.list:
+        print(f'备份目录：{dst_dir}')
+        if not dst_dir.exists():
+            print('  （还没有备份过）')
+            return 0
+        for fn in files:
+            p = dst_dir / fn
+            if p.exists():
+                mt = _dt.datetime.fromtimestamp(p.stat().st_mtime)
+                age = (_dt.datetime.now() - mt).total_seconds() / 3600
+                print(f'  {fn:16s} {p.stat().st_size:>9,} B  源文件改于 {mt:%Y-%m-%d %H:%M}（{age:.1f} 小时前）')
+            else:
+                print(f'  {fn:16s} 缺失')
+        return 0
+
+    print(f'源目录：{src_dir}')
+    print(f'备份到：{dst_dir}')
+    if a.dry:
+        print('[DRY] 只报告，不写文件')
+    else:
+        dst_dir.mkdir(parents=True, exist_ok=True)
+
+    bad = 0
+    for fn in files:
+        sp = src_dir / fn
+        if not sp.exists():
+            print(f'[SKIP] 源里没有 {fn}')
+            continue
+        if a.dry:
+            print(f'[DRY] 会复制 {fn} ({sp.stat().st_size:,} B)')
+            continue
+        dp = dst_dir / fn
+        _sh.copy2(sp, dp)
+        ha, hb = _sha(sp), _sha(dp)
+        if ha == hb:
+            print(f'[OK]   {fn:16s} {dp.stat().st_size:>9,} B  sha256={hb[:16]}')
+        else:
+            print(f'[MISMATCH] {fn}  源={ha[:16]} 备份={hb[:16]}')
+            bad += 1
+
+    if not a.dry:
+        info = dst_dir / 'BACKUP-INFO.txt'
+        lines = [
+            '大肥鱼核心记忆 · 离线备份（不联网）',
+            f'备份时间：{_dt.datetime.now():%Y-%m-%d %H:%M:%S}',
+            f'源目录：{src_dir}',
+            '用途：C 盘(Disk1) 与 E 盘(Disk0) 是两块不同物理 SSD，互为冗余',
+            r'恢复：把这三个文件拷回 C:\Users\<user>\.dsh\memory' + '\\',
+            '说明：此目录不参与任何联网同步（用户 2026-11-28 明确要求核心隐私不上网）',
+        ]
+        info.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+        print(f'\n清单已更新：{info}')
+
+    if bad:
+        print(f'\n[FAIL] {bad} 个文件校验不一致——这次备份不能算成功')
+        return 1
+    if not a.dry:
+        print('\n[OK] 备份完成（每个文件都过了 sha256 比对）')
+    return 0
+
+
+def cmd_asr(a: argparse.Namespace) -> int:
+  r"""本地语音转文字：sherpa-onnx + SenseVoice-Small，离线、免费、不联网。
+
+  触发信号：拿到视频/音频但只有画面没有文字——**讲解类视频的信息主要在语音里**，
+  抽帧 OCR 只能读到画面上的字（2026-11-29 实测：83 秒视频抽 34 帧 OCR 出 315 行，
+  大部分是重复标题；ASR 一遍出 478 字完整口播）。
+
+  为什么是 SenseVoice 不是 Whisper：中文 CER 7.81% ＜ Paraformer-Large 10.18%
+  ＜ Whisper-large-v3 20.02%；int8 模型只有 235 MB，不需要 PyTorch/CUDA。
+
+  模型位置 D:\work\tools\asr\sensevoice\（model.int8.onnx + tokens.txt）。
+  实测 RTF 0.048（83.89 秒音频解码 4.04 秒，约 21 倍实时）。
+  """
+  import subprocess
+  import sys as _sys
+  script = os.path.join(ROOT, 'tools', 'asr', 'asr.py')
+  if not os.path.exists(script):
+    print(f'[FAIL:执行失败] 找不到 {script}')
+    return 1
+  cmd = [_sys.executable, script, a.audio, '--threads', str(a.threads)]
+  if a.json:
+    cmd.append('--json')
+  return subprocess.call(cmd)
+
+
+def cmd_npmchart(a: argparse.Namespace) -> int:
+  r"""npm 包下载量折线图：每日 + 累计双图，自包含 HTML。
+
+  触发信号：用户问「这几个包有多少人下」「下载量怎么样」——不要口头报数字，
+  先出图（每日曲线能看出峰值是不是发布日，累计曲线能看出增长是台阶还是斜坡）。
+
+  判据（2026-11-27 教训）：永远按天拉曲线，不用「总数 ÷ 天数」。平均数会把
+  「两个发布日占 75%、其余 16 天是 0」抹成「每天 78 次」，那是假的。
+  """
+  import npmchart
+  saved = npmchart.PKGS
+  if a.packages:
+    palette = ["#4C8DFF", "#9B6BFF", "#FF8A4C", "#3BC9A0", "#E85D75"]
+    npmchart.PKGS = [(p, p.split("/")[-1], palette[i % len(palette)])
+                      for i, p in enumerate(a.packages)]
+  try:
+    npmchart.render(a.days, a.out)
+  finally:
+    npmchart.PKGS = saved
+  return 0
+
+
+def cmd_trash(a: argparse.Namespace) -> int:
+  r"""删除的唯一入口：默认移进回收站，--forever 才永久删。
+
+  2026-11-28 立。用户 2026-11-12 定过「以后删除都删进回收站里面」，
+  而我在 2026-11-28 清理 396 帧截图时用 `rm -rf` 直接永久删，用户
+  打开回收站看不到才问出来。根因不是不知道，是 `rm` 在手顺路径上。
+
+  设计：默认动作是安全的那一侧，危险动作要多敲 `--forever`。
+
+  实现走 Windows 原生回收站（Microsoft.VisualBasic.FileIO.FileSystem
+  的 SendToRecycleBin）。路径与名字经环境变量传给 PowerShell，不拼引号。
+
+  验收标准：删完去回收站里按名字找，找得到才算成功——退出码 0 不算。
+  """
+  import os as _os
+  import subprocess as _sp
+
+  PS_DELETE = "Add-Type -AssemblyName Microsoft.VisualBasic; $t = $env:LAB_TRASH_TARGET; if (Test-Path -LiteralPath $t -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($t, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($t, 'OnlyErrorDialogs', 'SendToRecycleBin') }; Write-Output 'DELETED'"
+  PS_PURGE = "if (Test-Path -LiteralPath $env:LAB_TRASH_TARGET -PathType Container) { Remove-Item -LiteralPath $env:LAB_TRASH_TARGET -Recurse -Force } else { Remove-Item -LiteralPath $env:LAB_TRASH_TARGET -Force }; Write-Output 'PURGED'"
+  PS_CHECK = "$shell = New-Object -ComObject Shell.Application; $rb = $shell.Namespace(10); $n = 0; foreach ($i in $rb.Items()) { if ($i.Name -eq $env:LAB_TRASH_NAME) { $n = $n + 1 } }; Write-Output ('HITS=' + $n)"
+
+  forever = bool(getattr(a, 'forever', False))
+  dry = bool(getattr(a, 'dry', False))
+  targets = list(getattr(a, 'paths', []) or [])
+  if not targets:
+    return _fail(2, '没有给路径')
+
+  home = Path.home()
+  forbidden_exact = set()
+  for d in ('C:/', 'D:/', 'E:/', 'F:/', 'G:/'):
+    forbidden_exact.add(Path(d))
+  try:
+    forbidden_exact.add(ROOT.resolve())
+    forbidden_exact.add(home.resolve())
+  except Exception:  # noqa: BLE001
+    pass
+  forbidden_prefix = []
+  for x in (home / '.dsh', home / '.config', home / '.ssh', ROOT / '.git'):
+    try:
+      forbidden_prefix.append(str(x.resolve()).lower() + _os.sep)
+    except Exception:  # noqa: BLE001
+      pass
+
+  plan = []
+  for raw in targets:
+    if '..' in Path(str(raw)).parts:
+      return _fail(1, '拒绝：路径里含 `..`（先自己解析清楚再传）: ' + str(raw))
+    try:
+      p = Path(raw).resolve()
+    except Exception:  # noqa: BLE001
+      return _fail(1, '路径解析失败: ' + str(raw))
+    if any(p == x for x in forbidden_exact):
+      return _fail(1, '拒绝：这是根目录或工作区根，不能删: ' + str(p))
+    ps_path = str(p).lower() + _os.sep
+    if any(ps_path.startswith(x) for x in forbidden_prefix):
+      return _fail(1, '拒绝：这是配置/依赖/仓库元数据目录: ' + str(p))
+    if p.name == '.git':
+      return _fail(1, '拒绝：这是 git 元数据目录: ' + str(p))
+    if not p.exists():
+      return _fail(1, '不存在: ' + str(p))
+
+    if p.is_dir():
+      n_files = 0
+      total = 0
+      for root, _dirs, files in _os.walk(p):
+        for fn in files:
+          n_files += 1
+          try:
+            total += _os.path.getsize(_os.path.join(root, fn))
+          except OSError:
+            pass
+      plan.append((p, True, n_files, total))
+    else:
+      try:
+        size = p.stat().st_size
+      except OSError:
+        size = 0
+      plan.append((p, False, 1, size))
+
+  verb = '会删' if dry else '删除'
+  mode = '永久' if forever else '进回收站'
+  print(verb + ' ' + str(len(plan)) + ' 项（' + mode + '）：')
+  for p, is_dir, n, total in plan:
+    kind = '目录' if is_dir else '文件'
+    print('  [' + kind + '] ' + str(p))
+    print('         ' + str(n) + ' 个文件 / ' + format(total / 1048576, '.2f') + ' MB')
+  if dry:
+    print('（--dry：什么都没动）')
+    return 0
+
+  # 2026-12-02：本机各卷回收站配额只有 2-26 MB（BitBucket\Volume\MaxCapacity 实测），
+  # 超过配额的 SendToRecycleBin 会被 Windows **静默永久删除**、回收站里查不到。
+  # 事故：把 43 GB 的 ComfyUI/models 移入回收站，实际被永久删除，我据此向用户
+  # 说「躺在回收站里、空间没腾出来」，被用户当场推翻（E 盘可用 201.8 GB）。
+  # 所以这里用保守阈值拦住：>128 MB 默认拒绝，要真删必须显式 --forever。
+  if not forever:
+    big = [(p, n, total) for p, is_dir, n, total in plan if total > 128 * 1048576]
+    if big:
+      for p, n, total in big:
+        print('[拒绝] ' + str(p) + '：' + format(total / 1048576, '.1f') + ' MB，超过回收站安全阈值 128 MB')
+      print('[为什么] 本机回收站每卷配额只有 2-26 MB，超配额的对象会被 Windows 静默永久删除，')
+      print('         回收站里查不到（2026-12-02 43 GB 实测）。')
+      print('[怎么删] 确认副本已核对后，用 --forever 显式永久删除。')
+      return _fail(1, '目标超过回收站安全阈值，已拒绝（避免静默永久删除）')
+
+  def _ps(script, env_extra):
+    env = dict(_os.environ)
+    env.update(env_extra)
+    env['PYTHONIOENCODING'] = 'utf-8'
+    try:
+      r = _sp.run(
+        ['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+        env=env, timeout=120,
+      )
+      return r.returncode, (r.stdout or '') + (r.stderr or '')
+    except Exception as e:  # noqa: BLE001
+      return 1, type(e).__name__ + ': ' + str(e)
+
+  bad = 0
+  for p, is_dir, n, total in plan:
+    if forever:
+      rc, out = _ps(PS_PURGE, {'LAB_TRASH_TARGET': str(p)})
+      if rc == 0 and 'PURGED' in out and not p.exists():
+        print('[OK] 已永久删除: ' + str(p))
+      else:
+        print('[FAIL] 永久删除失败: ' + str(p) + '\n       ' + out.strip()[:300])
+        bad += 1
+      continue
+
+    rc, out = _ps(PS_DELETE, {'LAB_TRASH_TARGET': str(p)})
+    if rc != 0 or 'DELETED' not in out:
+      print('[FAIL] 移入回收站失败: ' + str(p) + '\n       ' + out.strip()[:300])
+      bad += 1
+      continue
+
+    # 主证据是「原路径不存在了」——这是硬事实。
+    # 回收站里查不到只当佐证缺失，不判 FAIL：2026-11-30 实测（用户 m10857 授权改）
+    # Shell.Application.Namespace(10) 的 $i.Name 对同名文件会变形（xxx (2).py），
+    # 且刚移入时索引可能滞后；原来 hits==0 直接报 FAIL，导致「清成功了还报错」，
+    # 让我以为没清干净——结果对、报告错，比不报更糟。
+    _rc2, out2 = _ps(PS_CHECK, {'LAB_TRASH_NAME': p.name})
+    m = re.search(r'HITS=(\d+)', out2 or '')
+    hits = int(m.group(1)) if m else -1
+    if p.exists():
+      print('[FAIL] 报成功但原路径还在: ' + str(p))
+      bad += 1
+    elif hits > 0:
+      print('[OK] 已移入回收站: ' + p.name + '（回收站中匹配到 ' + str(hits) + ' 项）')
+    elif hits == 0:
+      print('[OK] 已移走: ' + p.name
+            + '（原路径已不存在；回收站索引没查到同名项，多半是同名冲突或索引滞后）')
+    else:
+      print('[OK] 已移走: ' + p.name
+            + '（原路径已不存在；回收站查询失败，无法佐证）')
+
+  return 1 if bad else 0
 
 
 def cmd_now(a: argparse.Namespace) -> int:
@@ -2891,6 +4253,10 @@ def cmd_lint(a: argparse.Namespace) -> int:
 
 
 def main(argv=None) -> int:
+  argv = list(argv if argv is not None else sys.argv[1:])
+  if not argv or argv[0] in ('--help', '-h', 'help', '--all'):
+    _print_help(build_parser(), core_only=('--all' not in argv))
+    return 0
   args = build_parser().parse_args(argv)
   _record_call(args)
   return args.func(args)

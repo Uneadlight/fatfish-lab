@@ -2,7 +2,7 @@
 
 > DSH 的插件与环境大管家：一条命令查清全部运行状态，逐插件验证加载，自动化覆盖、工具链与模型版本全管，还带后台 30 分钟巡检守护。
 
-版本：0.6.25 ｜ 工具名：`env_doctor`（技术名不变，界面显示名「大内总管」）
+版本：0.6.26 ｜ 工具名：`env_doctor`（技术名不变，界面显示名「大内总管」）
 
 ---
 
@@ -70,7 +70,7 @@ env_doctor({fix: true})               # 自动修安全项
 - **30 分钟快检**：workspace/bili/paths/memories/pluginDirs/**pluginDrift**/disk/configDrift/autolearn（发现异常才出声）
 - **6 小时慢检**：计划任务/自动化覆盖/工具链/插件版本（health、inventory、tools、version 仍按需调用，避免每 6 小时重复 import 全部插件）
 - **插件变更追踪（v0.6.0）**：每次巡检对比 `.plugin-snapshot.json` 基线，自动发现**新增/移除/版本变化**的插件（自研、第三方、市场装的都算；`@deepseek-ai/*` 内置 bundle 随 DSH 本体更新，不计入），新插件会自动提示跑 `only=health` 验货
-- **定时任务**：`DSH-Plugin-Check` 每天跑一次全量；`DSH-EnvDoctor-Iterate` 每月自检
+- **定时任务**：`DSH-Plugin-Check` 每天跑一次全量；`DSH-EnvDoctor-Iterate` 已于 2026-11-30 删除（脚本留着），自检改为按需 `only=all`
 - **自动修复**：学习循环挂了自动 `Start-ScheduledTask` 拉起；安全项（建目录）自动修
 
 ---
@@ -78,7 +78,7 @@ env_doctor({fix: true})               # 自动修安全项
 ## 四、文件位置
 
 ```
-E:\DS公作区\dsh-env-doctor\
+D:\work\dsh-env-doctor\
 ├── index.js              # 插件主代码（约 2200 行）
 ├── package.json          # 版本/描述（0.6.14，大内总管）
 ├── locale/zh.json        # 中文显示名（大内总管）

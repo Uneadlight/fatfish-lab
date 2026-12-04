@@ -37,6 +37,14 @@ from pathlib import Path
 MEM = Path.home() / '.dsh' / 'memory' / 'memories.json'
 LOG = Path.home() / '.dsh' / 'memory' / '.recall.log'
 
+# Windows 终端默认 GBK：记忆里只要有一条含 ¥ / emoji / 生僻字，print JSON 就会
+# UnicodeEncodeError（'gbk' codec can't encode character '\xa5'），整段输出变空、
+# 退出码 1，调用方只看到「JSON 解析失败」而看不出真因（2026-11-27 实测）。
+# 把 stdout/stderr 钉死成 UTF-8：谁调用（lab pre / 终端 / 管道）都稳。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, 'reconfigure'):
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+
 # 停用词：只删功能词，不删实词。宁可多留，也不要漏掉「记忆」「插件」这种词。
 STOP = set("""
 的 了 是 在 我 你 他 她 它 把 被 给 和 跟 与 或 就 都 也 还 又 很 太 更 最

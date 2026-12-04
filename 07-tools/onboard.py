@@ -13,6 +13,14 @@ import sys
 import time
 from pathlib import Path
 
+# 路线库匹配的唯一实现在 tier.py（2026-11-25 统一：原来这里自己维护一份 ALIASES，
+# 和 selfcheck.py 的 PLUGIN_ALIASES 是两张不同的表，24 条 vs 2 条，同一个 bug 修了三次）。
+# 被 importlib.spec_from_file_location 加载时（测试）sys.path 没有本目录 → 手动补。
+_LAB_DIR = Path(__file__).resolve().parent
+if str(_LAB_DIR) not in sys.path:
+    sys.path.insert(0, str(_LAB_DIR))
+from tier import plugin_in_route_lib  # noqa: E402
+
 ROOT = Path(r"D:\work")
 LAB = ROOT / "tools" / "lab"
 DEPLOY = LAB / "deploy.py"
@@ -20,7 +28,10 @@ TIER = LAB / "tier.py"
 TIER_DOMAINS = LAB / "tier_domains.py"
 PROFILE = Path.home() / ".dsh" / "profiles" / "desktop"
 
-# 插件短名 → 工具名里可能出现的关键词（判「调用过」用；没列到的走默认规则）
+# 插件短名 → **工具名**里可能出现的关键词（只判「调用过」，没列到的走默认规则）。
+# 2026-11-25 起**不再用于路线库匹配**——那件事归 tier.plugin_route_keys()。
+# 两者语义不同：这里查「工具名被没有被调用」（memory_search → memory），
+# 那边查「能力词在不在路线库文本」（dsh-mcp-toolknit → toolknit）。
 ALIASES = {
     "dsh-memory": ("memory", "recall"),
     "dsh-env-doctor": ("env_doctor", "envdoctor"),
@@ -30,8 +41,11 @@ ALIASES = {
     "dsh-worktree-tool": ("worktree",),
     "dsh-self-guard": ("self_guard", "selfguard"),
     "dsh-stickers": ("sticker", "meme"),
+    "dsh-composer-actions": ("composer", "指令库", "commandui"),
     "dsh-chat-background": ("chat_background", "background"),
     "dsh-session-delete": ("session_delete", "delete_session"),
+    # 2026-11-25 补：toolknit 是 MCP 工具集，包名带 mcp，默认规则命中不了
+    "dsh-mcp-toolknit": ("toolknit", "mcp_toolknit"),
     # --- 2026-11-08 扩到 23 个时补：默认规则用「包短名去 dsh- 换下划线」，
     # 对下面这些完全命中不了（它们的路线库词是功能词，不是包名）。
     "billion-context": ("compress", "acp_", "bili", "上下文压缩"),
@@ -66,6 +80,9 @@ KINDS = {
     "dsh-self-guard": "passive",
     "dsh-stickers": "display",
     "dsh-chat-background": "display",
+    # 2026-12-01 加：输入框「+」号菜单的指令库。它「工作」的方式是往输入框插文本
+    # （用户自己点），没有自己的 agent 工具、也没有落盘的日志——按判据归 display。
+    "dsh-composer-actions": "display",
     # --- 2026-11-08 扩到全部 23 个时补的。判据：看它「工作」那个动作是自己被调用，
     # 还是拦在中间/画在屏幕上/写在后台文件里——后三种都不能用工具调用数判。
     # key 必须是「短名」（name.split('/')[-1]），不是包全名。
@@ -223,8 +240,8 @@ def three_checks(names: list[str], with_calls: bool = True) -> list[dict]:
         # 判据是「它的能力在路线库里」，不是「它的名字在路线库里」——
         # 2026-11-07 第一版按短名判,10 个里报 9 个没闭环，其实 dsh-memory 的
         # memory_search、dsh-vision 的 vision_describe 都写在 AUX_MAP 里。
-        keys = ALIASES.get(short, (short.replace("dsh-", "").replace("-", "_"),))
-        routed = any(k in tier_text for k in keys) or short in tier_text
+        # 2026-11-25：具体形态（剥前缀/下划线/别名）移进 tier.plugin_route_keys，这里只调一次。
+        routed = plugin_in_route_lib(short, tier_text)
         p = pkg_path(n)
         desc = ""
         if p:
@@ -342,13 +359,17 @@ def main(argv=None) -> int:
         # 「0 调用」只是待观察，不判闭环失败——它可能真的不该被用，
         # 也可能是刚装好还没场景。判据：闭环三件是「有描述 + 在路线库 + 能用」，
         # 「用过」是更后面的验证，不该拖住前面的结论。
+        # 2026-11-28 补：这里的「调用」只统计**我（agent）通过路线库调用**，
+        # 不等于「这个工具没人在用」——用户完全可能直接在 UI 里天天点它。
+        # 实例：dsh-session-delete 被我读成「没人用」差点建议卸掉，其实是他提需求做的、他一直在用。
         if r["kind"] == "active" and r["calls"] == 0:
             warn_only.append(r)
     print()
     if warn_only:
         names = "、".join(r["name"].split("/")[-1] for r in warn_only)
-        print(f"⚠️ 待观察（{len(warn_only)} 个）：{names} —— 在路线库里但一次都没被调用过。")
-        print("   不是缺陷：可能只是还没遇到场景；但连续几周都这样，就该问「它到底解不解决我的问题」。")
+        print(f"⚠️ 待观察（{len(warn_only)} 个）：{names} —— 在路线库里但**没被我通过路线库调用过**。")
+        print("   不是缺陷：可能没遇到场景，也可能是**用户在 UI 里直接用、根本不需要我调**。")
+        print("   想判断它有没有价值，别只看这条统计——去问用户，或看它有没有独立入口。")
     if bad:
         print(f"共 {len(bad)} 个没闭环。判据：能力落地了但路线库里没有 → 不算真的落地。")
         print("补法：看它的工具有哪些 → 给 tier.py 对应域加一条路线（或 AUX_MAP）→")

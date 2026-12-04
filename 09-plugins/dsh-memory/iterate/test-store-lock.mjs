@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const LIB = "D:\work\\dsh-memory\\lib\\index.js";
+const LIB = "E:\\DS公作区\\dsh-memory\\lib\\index.js";
 const home = mkdtempSync(join(tmpdir(), "memlock-"));
 process.env.DSH_HOME = home;
 

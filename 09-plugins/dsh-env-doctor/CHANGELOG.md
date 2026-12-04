@@ -1,5 +1,12 @@
 # dsh-env-doctor 变更日志
 
+## v0.6.26（2026-12-03）自动化覆盖矩阵改从「系统里实际注册的任务」推导，删掉手工登记表
+
+- 背景：`AUTOMATION_MAP` 是手工登记表，2026-11-30 清空后（两个迭代任务按用户批准删除）就成了**空数组**——`checkAutomation()` 和 `checkInventory()` 两处遍历它，等于**整个自动化覆盖矩阵静默停摆**；新增计划任务也不会被检查。用户 2026-12-03 要求「那个小优化做了吧，小尾巴不要留」。
+- 改法：①删掉 `AUTOMATION_MAP`，新增 `bindTaskToPlugins(taskName, plugins)`——任务名去掉 `DSH-`/`dsh-` 前缀、`@scope/` 作用域、分隔符后与插件名双向包含即算命中；②`checkAutomation()` 改成遍历 `readScheduledTasks()` 返回的**实际任务**，状态检查（禁用/失败/未跑过）逐条照旧，覆盖统计用弱匹配；③`checkInventory()` 同改。
+- 验证：`node --check index.js` → SYNTAX OK；`grep AUTOMATION_MAP` 只剩注释里的历史说明、无代码引用；`bindTaskToPlugins` 三处（定义 + 两个调用点）。
+- 判据：**「登记了才认」的检查表迟早变成空表**——检查项的数据源要么是活配置（`task-expectations.json` 那种），要么是系统真值（`Get-ScheduledTask`），不能是「忘了补就漏检」的手工清单。
+- 注意：`link:` 安装，**需重启 DSH 生效**。
 ## v0.6.25（2026-11-23）ComfyUI 检查加固：目录在 ≠ 能启动，在线判据改成解析 JSON
 
 - 背景：v0.6.24 给候选 `ev-1795251758036` 加了 ComfyUI 检查，但「目录存在」只证明文件夹在——`main.py` 被移走/目录被掏空时仍会报 INFO「未启动（按需启动）」，把「不能启动」伪装成「按需可启动」；在线判据 `raw.includes("system")` 也太松，8188 上任何带 system 字样的响应都会被当成 ComfyUI。
@@ -26,13 +33,13 @@
 - 背景：`guardSummary()` 经 `systemPrompt.section(order:9)` 进 system prompt。guardTick 每 30 分钟刷新 `guardLastRun` → `fmtTime()` 输出变 → 整份 prompt 字节变 → billion-context 记一次 prompt rewrite（重计费 ~5 万 token）。会话内逐行 diff 实锤：相邻 system/message 的变化行包含这行时间戳（15:17:06 → 下一个值）。
 - 改法：删「最近巡检 ${fmtTime(guardLastRun)}」短语，保留「告警 N 条」+ 明细——告警集合本身的变化是必要变化，「什么时候巡检的」由 env_doctor 命令输出里给，不占系统提示。
 - 关联：dsh-memory v0.6.17 同日改〔开工检查〕〔工具提示〕两处（三源定罪的另外两源）。用户 m00150「按你的想法修一下吧，能省一点是一点」。
-- 验证：`node --check` 通过；`selftest.mjs all` → rc=0（0 项需处理）。**需重启 DSH 生效**（profile 为 link: Junction）。备份 `E:\DS公作区\备份\cache-stable-20261113\doctor-index.js`。
+- 验证：`node --check` 通过；`selftest.mjs all` → rc=0（0 项需处理）。**需重启 DSH 生效**（profile 为 link: Junction）。备份 `D:\work\备份\cache-stable-20261113\doctor-index.js`。
 
 ## v0.6.21（2026-11-12）条数/字符线改量 live：`deprecated` 条目不注入，不该算进成本
 
 - 背景：`[巡检]` 长期挂着「记忆库该净化了：总条数 214 > 200」，但同一次输出里的 `[OK] 记忆库正常` 明确写着正文 137,850 字符（上限 150,000）、5/5 18,235 字符（上限 48,000）——**唯一超线的是总条数**。
 - 查证：214 条里有 **21 条已废弃**（`deprecated: true`），active 只有 193。`dsh-memory/lib/index.js:367/788/1051` 三处 `if (m.deprecated) continue;` 证明废弃条目**不注入、不进索引、不浮出**，成本为零。
-- 误导在哪：`checkMemories()` 的 `count`/`chars` 量的是**全部条目**（含废弃），而 `fiveList`/`fours`/注入估算量的是 `live`——同一函数里两套口径。更矛盾的是 `E:\DS公作区\自进化\记忆库优化规则.md:37` 明确「`deprecated` 优于删除」：**照规则做事（标废弃而不是删）反而把 count 顶高**，等于惩罚照规则走的人。这是本文件第三次「近似指标否定精确指标」（v0.6.19 的 5/5 条数线、v0.6.20 的 4/5 条数线）。
+- 误导在哪：`checkMemories()` 的 `count`/`chars` 量的是**全部条目**（含废弃），而 `fiveList`/`fours`/注入估算量的是 `live`——同一函数里两套口径。更矛盾的是 `D:\work\自进化\记忆库优化规则.md:37` 明确「`deprecated` 优于删除」：**照规则做事（标废弃而不是删）反而把 count 顶高**，等于惩罚照规则走的人。这是本文件第三次「近似指标否定精确指标」（v0.6.19 的 5/5 条数线、v0.6.20 的 4/5 条数线）。
 - 改法：①新增 `liveCount` / `liveChars` / `deprecatedCount`；②`count`/`chars` 保留给结构检查与展示（不含废弃的那部分改在 detail 里单列）；③两条 reasons 改成 `liveCount > LIMIT_COUNT`、`liveChars > LIMIT_CHARS`；④detail 里把废弃条数显式标出来（`193 条活跃 · 另 21 条已废弃 · …`），**透明比隐藏好**——不是装作那 21 条不存在。
 - 验证：抽 `checkMemories()` 到独立进程实跑 → 单条 `{level:"OK", detail:"193 条活跃 · 另 21 条已废弃 · 5/5:25 · 4/5:127 · 237.3 KB · 正文 126956 字符 · 5/5 18235 字符"}`，WARN 消失；`node --check` 通过。**要重启 DSH 才生效**（`link:` 安装，进程内是启动时 import 的旧模块）。
 - 判据：**改口径不是调阈值**——阈值回答「多少算多」，口径回答「数谁」。这次一个字都没动 `LIMIT_*`。
@@ -48,8 +55,8 @@
 ## v0.6.19（2026-11-07）两条常驻误报：禁用任务认不出、记忆库条数线过紧
 
 - 背景：`[巡检]` 长期挂着「计划任务已禁用：DSH-EnvDoctor-Iterate / DSH-Memory-Daily-Check / DSH-Memory-Weekly-Iterate」三条 WARN，但它们是 11-07「去繁就简」**我主动停的**，不是故障；同时「记忆库该净化了」报「5/5 已 51 条 > 50」，而 5/5 实测只有 **37,215 字符**（远低于 48,000 字符线）。
-- 误导在哪：①三条 WARN 让每次巡检看起来「有 3 个东西坏了」，实际是**我自己关的**——不知道背景的人（包括未来的我）会去查这三个任务；②条数判据与 `E:\DS公作区\自进化\记忆库优化规则.md` 的「**字符才是硬指标，条数只是近似**」直接冲突，等于用近似指标否定精确指标。
-- 改法：①**只改数据不改代码**——`checkTasks`（index.js:1277-1287）早就写了 `expectedDisabled(name)` 分支，是 `E:\DS公作区\自进化\task-expectations.json` 里没有这 3 个任务才走 WARN。补 5 条（3 个停用 + 2 个已删），每条写清「为什么停/删」——**没有理由的例外清单半年后没人知道该不该恢复**。②`LIMIT_FIVES` 50 → 60：60 条 × 800 字符 ≈ 48,000，正好对齐字符线。
+- 误导在哪：①三条 WARN 让每次巡检看起来「有 3 个东西坏了」，实际是**我自己关的**——不知道背景的人（包括未来的我）会去查这三个任务；②条数判据与 `D:\work\自进化\记忆库优化规则.md` 的「**字符才是硬指标，条数只是近似**」直接冲突，等于用近似指标否定精确指标。
+- 改法：①**只改数据不改代码**——`checkTasks`（index.js:1277-1287）早就写了 `expectedDisabled(name)` 分支，是 `D:\work\自进化\task-expectations.json` 里没有这 3 个任务才走 WARN。补 5 条（3 个停用 + 2 个已删），每条写清「为什么停/删」——**没有理由的例外清单半年后没人知道该不该恢复**。②`LIMIT_FIVES` 50 → 60：60 条 × 800 字符 ≈ 48,000，正好对齐字符线。
 - 顺手清掉 `.guard-alerts.json` 里 7 条陈旧快照（备份 `.guard-alerts.json.bak-20261107`，2,364 B）——其中 3 条对应已删除的任务，永远不可能再被重算。
 - 验证：`node --check` → SYNTAX OK；`selftest.mjs all` → **0 项需处理、1 项注意、3 条提示**（改前 5 项注意）；`env_doctor only=tasks` → 3 个禁用任务全部降成 `[INFO] 计划任务已停用（已知）` 并带停用原因，总判「全部通过（5 条提示）」。
 - 判据：**「用户主动做的事」和「系统故障」必须在同一份输出里能分开**——否则主动精简会被自己的巡检当成故障，然后你会去修一个本来就是对的东西。例外清单必须带理由，否则它会从「白名单」退化成「垃圾桶」。
@@ -66,15 +73,15 @@
 
 - 背景：2026-11-04 22:58 巡检报「记忆库该净化了」，但同期 `mem-maintain.py` 的报告说「全部 OK：注入 44.2%、没有命中任何触发线」。两边矛盾，去查判据——`index.js` 里还是 60,000 预算时代的数（5/5 ≤24,000、4/5 ≤60 条、估算注入 ≤48,000、总字符 ≤90,000）。dsh-memory 0.5.0 起预算已到 **120,000**（报警线 80% = 96,000），阈值没跟着走，就会挂着永久误报。
 - 实测定位真凶不是估算注入（47,038 < 48,000），是 **4/5 条数瞬时 61 > 60** 触发的。
-- 改动：`LIMIT_FIVE_CHARS` 24,000→48,000、`LIMIT_FIVES` 40→50、`LIMIT_FOURS` 60→80、`LIMIT_COUNT` 150→200、`LIMIT_CHARS` 90,000→150,000、`LIMIT_INJECT_EST` 48,000→96,000；注释写明这是「防失控的粗线」，精确口径仍在 `E:\DS公作区\自进化\mem-maintain.py`，并记下 22:58 那次是 4/5 条数过线。
-- 同步：`E:\DS公作区\自进化\记忆库优化规则.md` 的阈值、预算演进、判定标准三处一起改（否则文档和代码又漂移）。
+- 改动：`LIMIT_FIVE_CHARS` 24,000→48,000、`LIMIT_FIVES` 40→50、`LIMIT_FOURS` 60→80、`LIMIT_COUNT` 150→200、`LIMIT_CHARS` 90,000→150,000、`LIMIT_INJECT_EST` 48,000→96,000；注释写明这是「防失控的粗线」，精确口径仍在 `D:\work\自进化\mem-maintain.py`，并记下 22:58 那次是 4/5 条数过线。
+- 同步：`D:\work\自进化\记忆库优化规则.md` 的阈值、预算演进、判定标准三处一起改（否则文档和代码又漂移）。
 - 验证：`node --check` 通过；用真实 `memories.json` 重算——live 134 / five 34 / four 60 / fiveChars 19,939 / injectEst 47,038 / chars 75,569，新阈值下 0 个越线。
 - 注意：本插件是 `link:` 安装，改完**要重启 DSH 才生效**（生效前巡检仍用 0.6.16 的旧阈值）。
 
 ## v0.6.16（2026-11-04）新增「源码版本 vs profile 版本不同步」检测
 
 - 背景：2026-11-03 晚上发现 `dsh-evolve` 源码改到 **0.1.6**、profile 里装的还是 **0.1.5**——**11-02 改的代码从没生效过，而我以为生效了**。`checkPluginDrift` 抓不到这种形态：它比的是"这次基线 vs 上次基线"，profile 版本没变，它就报"无变化"。
-- 改动：新增 `checkSourceVersionSync()`，遍历已安装插件，对**实体目录**（非符号链接）且有对应源码目录（`E:\DS公作区\<包名去掉 @local/ 前缀>`）的，比 `package.json` 的 version，不一致就报 WARN 并给出同步命令。
+- 改动：新增 `checkSourceVersionSync()`，遍历已安装插件，对**实体目录**（非符号链接）且有对应源码目录（`D:\work\<包名去掉 @local/ 前缀>`）的，比 `package.json` 的 version，不一致就报 WARN 并给出同步命令。
 - **为什么只查实体目录**：`@local/dsh-env-doctor`、`@local/dsh-vision`、`dsh-memory` 是 `link:` 安装（符号链接，profile 和源码是同一份文件），版本只可能一致；`dsh-evolve`、`dsh-workflow-skill`、`dsh-worktree-tool`、`open-design-mcp`、`dsh-stickers`、`dsh-chat-background` 是实体目录（拷贝），才有不同步风险。
 - **为什么不做成"自动同步"**：不同步有两种含义——"我改了但忘了同步"（该同步）和"我故意让 profile 停在旧版"（不该动）。自动同步会抹掉第二种的意图。只报出来，同步与否我做判断。
 - 插入位置：`checkPluginDrift()` 之后；在 `only=all` 和 `only=changes` 两处路由都加上。
@@ -119,14 +126,14 @@
   | `LIMIT_INJECT_EST` | 32,000 | **48,000** | 预算 80% 报警线 |
   | `LIMIT_CHARS` | 45,000 | **90,000** | 正文总量随预算翻倍 |
   | `LIMIT_FIVES` / `LIMIT_FOURS` / `LIMIT_COUNT` | 40 / 60 / 150 | 不变 | 条数不是成本主因，没动 |
-- 同步把 `E:\DS公作区\自进化\记忆库优化规则.md` 与 `E:\DS公作区\大肥鱼系统架构.md` 里的旧数字（30,000/12,000/≤32,000）改成新口径——SSOT 审计的 `stale_params` 会把文档与代码不一致报出来，这次就是它报的。
+- 同步把 `D:\work\自进化\记忆库优化规则.md` 与 `D:\work\大肥鱼系统架构.md` 里的旧数字（30,000/12,000/≤32,000）改成新口径——SSOT 审计的 `stale_params` 会把文档与代码不一致报出来，这次就是它报的。
 - 验证：`node --check` 通过；三套项目测试无影响（29+51+71）；SSOT 审计重跑 `stale_params 0`；src 与 profile 副本 SHA256 `A7D8ECFF597F3D382B2AD8A2220A34BE03E34D3F878F725D730F9DAA8CD0D559` 一致；版本 0.6.11 → 0.6.12。
 - 边界：改的是"什么时候提醒"，不是"提醒了怎么办"。真要净化仍按 `记忆库优化规则.md` 的分层阈值走。
 
 ## v0.6.11（2026-10-30）停用任务的告警降噪（用户主动停 ≠ 故障）
 
 - 背景：每轮系统提示固定挂着 4 条 WARN，全是用户主动停掉的任务（`DSH-Auto-Learn` / `DSH-Closure-Loop` / `DSH-Metric-W0`），其中 `DSH-Auto-Learn` 因为 `checkTasks` 和 `checkAutoLearn` 各报一次而重复出现两次。这属于噪音：天天报同一件已知的事，既不解决问题，还会让"有告警要处理"变成假压力（真出故障时反而没人细看）。
-- 改动 1（数据驱动白名单）：新增 `E:\DS公作区\自进化\task-expectations.json` → `{"expectedDisabled": {"任务名": "原因"}}`。只有「在清单里 + 状态 Disabled」才静音；**不在清单里的任务被禁用照样报 WARN**（宁吵勿漏）。文件不存在或解析失败 = 什么都不静音（fail-open）。
+- 改动 1（数据驱动白名单）：新增 `D:\work\自进化\task-expectations.json` → `{"expectedDisabled": {"任务名": "原因"}}`。只有「在清单里 + 状态 Disabled」才静音；**不在清单里的任务被禁用照样报 WARN**（宁吵勿漏）。文件不存在或解析失败 = 什么都不静音（fail-open）。
 - 改动 2（合并成一行）：静音的任务不再逐条报，改为末尾一行 `[INFO] 已停用的计划任务 N 个（用户主动，不算故障）`，detail 里带每条的停用原因与恢复命令；`only=tasks` 仍逐条给出明细。
 - 改动 3（去重）：`checkAutoLearn` 遇到已知停用的任务直接返回（不再重复报第二遍），该项由 `checkTasks` 的汇总行统一负责。
 - 验证：`node --check` 通过；`only=tasks` 与 `only=automation` 实跑；`selftest.mjs all` 通过；src 与 profile 副本 SHA256 `20262ED0E1AA623486178455E6375134F0A3C2ED35F12A0A8B15D3CE27061B06` 一致；版本 0.6.10 → 0.6.11。
@@ -137,17 +144,17 @@
 - 现象（用户重启后首跑实测）：`only=ssot` 各项数字都对，但报告路径里的中文段全变成方块问号字符。
 - 根因：Python 在 Windows 上**重定向 stdout 时默认用系统代码页（GBK）**，而插件按 `utf8` 解码 → 中文路径变乱码。数字是 ASCII 所以没受影响。
 - 改动：`checkSsotAudit` 的 `execFileSync` 传 `env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }`；再加一层兜底——路径里出现替换字符就改为列 `audit/` 目录取最新 `.md`。
-- 验证：harness 实跑输出 `报告 E:\DS公作区\自进化\audit\ssot-20261029-175352.md`（中文正常）；`node --check` 通过；源码与 profile 副本已同步。
+- 验证：harness 实跑输出 `报告 D:\work\自进化\audit\ssot-20261029-175352.md`（中文正常）；`node --check` 通过；源码与 profile 副本已同步。
 
 ## v0.6.9（2026-10-29）新增 only=ssot 数据腐化审计入口 + 修 OCR 假阳性
 
-- 背景：`E:\DS公作区\自进化\audit_ssot.py`（当日新写）能查"文档里的参数 vs 代码真值、知识库索引、依赖声明、死代码/死链、残留文件/僵尸进程"，但入口分散；同时发现本插件的 RapidOCR 检查是**假阳性**——只查 `tools\ocr-venv` 目录存在就报 `[OK] venv 可用`，实际那里只有 pip/setuptools，`rapidocr_onnxruntime` 根本 import 不到。
+- 背景：`D:\work\自进化\audit_ssot.py`（当日新写）能查"文档里的参数 vs 代码真值、知识库索引、依赖声明、死代码/死链、残留文件/僵尸进程"，但入口分散；同时发现本插件的 RapidOCR 检查是**假阳性**——只查 `tools\ocr-venv` 目录存在就报 `[OK] venv 可用`，实际那里只有 pip/setuptools，`rapidocr_onnxruntime` 根本 import 不到。
 - 改动 1（新能力）：`only=ssot` 转调审计脚本，按本插件统一格式输出——真腐化（参数漂移/索引幽灵/越界引用/僵尸进程）报 WARN，候选类（未声明依赖/疑似死代码/死链/残留）报 INFO，全 0 时报 `[OK] 无真腐化`。**不并进 `only=all`**：理由三条写进代码注释（职能不同、耗时 0.5s vs 55s、失败隔离）。
 - 改动 2（修假阳性）：`checkLocalTools` 的 RapidOCR 从"目录存在"改为**真 `import rapidocr_onnxruntime` 探测**；候选顺序 `tools\ocr-venv312` → `tools\ocr-venv`（懒探测，第一个通了就停），版本号用 `importlib.metadata` 取。
   - 连带查清：py3.10 的 `ocr-venv` 里 `import onnxruntime` 报 `DLL load failed while importing onnxruntime_pybind11_state`，重建 py3.12 的 `ocr-venv312` 后正常（onnxruntime 1.31.1，rapidocr 1.4.4，236 MB）。
   - 细节：探测子进程必须给 `stdio: ["ignore","pipe","pipe"]`，否则 execFileSync 会把失败 venv 的整段 traceback 漏进巡检输出。
 - 改动 3（防呆）：新增未知 `only` 拦截（`KNOWN_ONLY` Set）→ `[FAIL] 未知的 only=xxx` + 可用值清单。起因是实测旧代码下 `only=ssot` 静默返回「0 项 / 全部通过」，会把参数写错伪装成体检正常。
-- 边界：审计逻辑仍住在 `audit_ssot.py`，本插件只做入口/格式化，不改它；审计产物落 `E:\DS公作区\自进化\audit\ssot-<stamp>.md|.json`。
+- 边界：审计逻辑仍住在 `audit_ssot.py`，本插件只做入口/格式化，不改它；审计产物落 `D:\work\自进化\audit\ssot-<stamp>.md|.json`。
 - 验证：`node --check` 通过；`selftest.mjs all` → 0 项需处理；`only=tools` 报 `[OK] RapidOCR 可用 rapidocr 1.4.4（import 实测通过，用 ocr-venv312）`；自写假 ctx harness 端到端跑 `only=ssot` → 5 项 / 62.8s / 真腐化 0，`only=ssotX` → 正确 FAIL；源码与 profile 副本 SHA256 一致。
 
 ## v0.6.8（2026-10-29）记忆库净化阈值跟着新注入预算重算
@@ -177,7 +184,7 @@
 
 ## v0.6.4（2026-10-27）记忆库净化触发提醒
 
-- **`checkMemories()` 增加阈值提醒**：条数 > 80 或正文 > 28,000 字符时，返回 WARN「记忆库该净化了（触发自我优化前提）」，`fix` 指向 `E:\DS公作区\自进化\记忆库优化规则.md`。
+- **`checkMemories()` 增加阈值提醒**：条数 > 80 或正文 > 28,000 字符时，返回 WARN「记忆库该净化了（触发自我优化前提）」，`fix` 指向 `D:\work\自进化\记忆库优化规则.md`。
 - 为什么：用户要求"不用时时刻刻注意记忆库，觉得太多/效率不够时再优化"——把"该察觉到"这件事交给巡检，而不是靠我记着。
 - 当前状态：61 条 / 21,540 字符，低于阈值，不会误报。
 - 验证：`node --check` ✅；`selftest.mjs` 全部通过（8 条提示）。
