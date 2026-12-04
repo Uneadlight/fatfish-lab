@@ -727,7 +727,7 @@ t.setImageVersion('1024-1700000000000')
 const imageCfg = t.sanitize({
   enabled: true,
   mode: 'image',
-  imagePath: 'C:\\Users\\Administrator\\.dsh\\wallpapers\\deepseek-station.jpg',
+  imagePath: 'C:\\Users\\<user>\\.dsh\\wallpapers\\deepseek-station.jpg',
   surfaceAlpha: 0.6,
   scrim: 0.2,
   colorLight: '#ffffff',

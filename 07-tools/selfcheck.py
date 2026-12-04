@@ -977,7 +977,7 @@ def check_deploy_sync() -> list[dict]:
     return bad
 
 
-PRE_LOG = Path(r'E:/DS公作区/.lab-calls.log')
+PRE_LOG = Path(r'D:/work/.lab-calls.log')
 
 
 def _pre_log_path() -> Path:
@@ -1002,7 +1002,7 @@ def check_pre_freshness() -> list[dict]:
     两天「没被用」这件事，只有查调用日志才知道——这就是「记忆变流程」：
     光写一句「两天后回看」等于没写。
 
-    数据源 `E:/DS公作区/.lab-calls.log`（JSONL，`{"at": ISO, "cmd": "pre"}`；
+    数据源 `D:/work/.lab-calls.log`（JSONL，`{"at": ISO, "cmd": "pre"}`；
     2026-11-26 前在 `~/.dsh/lab-calls.log`，两个位置都读，迁移前后都不丢），
     由 `lab.py` 在入口处写，所以**本次 `lab pre` 自己那条也在里面** →
     必须排除最近 60 秒内的记录，否则它永远绿。

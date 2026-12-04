@@ -37,7 +37,7 @@
    - **包范围**：**所有包**
    - **到期日期**：30 天或更长
 4. 点「生成令牌」，复制 `npm_...`（**只显示一次**）
-5. 存到 **`C:\Users\Administrator\.dsh\secrets\npm-token.txt`**
+5. 存到 **`~/.dsh\secrets\npm-token.txt`**
 
 **token 格式校验**：`npm_` + 36 字符 = **总长 40**。
 
@@ -46,7 +46,7 @@
 ## 四、发布命令
 
 ```bash
-cd E:/DS公作区/<包名>
+cd D:/work/<包名>
 npm publish --registry https://registry.npmjs.org \
   "--//registry.npmjs.org/:_authToken=<token>"
 ```
@@ -59,16 +59,16 @@ npm publish --registry https://registry.npmjs.org \
 
 ```bash
 # 三个包全发
-python E:/DS公作区/tools/publish-npm.py
+python D:/work/tools/publish-npm.py
 
 # 只发一个
-python E:/DS公作区/tools/publish-npm.py dsh-env-doctor
+python D:/work/tools/publish-npm.py dsh-env-doctor
 
 # 干跑看打包内容
-python E:/DS公作区/tools/publish-npm.py --dry-run
+python D:/work/tools/publish-npm.py --dry-run
 
 # 只核对本地和线上版本
-python E:/DS公作区/tools/publish-npm.py --check
+python D:/work/tools/publish-npm.py --check
 ```
 
 ## 五、发布后必须验证三件事
@@ -89,6 +89,6 @@ python E:/DS公作区/tools/publish-npm.py --check
 
 | 文件 | 用途 |
 |---|---|
-| `C:\Users\Administrator\.dsh\secrets\npm-token.txt` | 发布 token（绕过 2FA，有效期到 2027-02-20） |
-| `C:\Users\Administrator\.dsh\secrets\npm-recovery-codes.txt` | 恢复码（**只能登录，不能发布**） |
-| `E:\DS公作区\tools\publish-npm.py` | 一键发布脚本 |
+| `~/.dsh\secrets\npm-token.txt` | 发布 token（绕过 2FA，有效期到 2027-02-20） |
+| `~/.dsh\secrets\npm-recovery-codes.txt` | 恢复码（**只能登录，不能发布**） |
+| `D:\work\tools\publish-npm.py` | 一键发布脚本 |

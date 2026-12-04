@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(r'E:/DS公作区')
+ROOT = Path(r'D:/work')
 DECISION_LOG = ROOT / '自进化' / '决策日志.md'
 ASAR = Path(r'D:\DeepSeek Harness\resources\app.asar')
 DEFAULT_REPO = ROOT  # 2026-11-13 修：默认提交目标是工作区根，不再是 repos/dafeiyu-lab
@@ -79,7 +79,7 @@ def journal(action: str, **fields) -> None:
 # 持续报 `PermissionError [Errno 13]`（bash 的 `>>` 能写、python 的 `open('a')` 不能，
 # 沙箱 ACL 按可执行文件给），断记会静默让 `lab tools` 统计偏少。
 # 工作区根目录一定能写，且 `.tmp` 会被清理脚本扫，所以放根目录 + 进 .gitignore。
-CALL_LOG = Path(r'E:/DS公作区/.lab-calls.log')
+CALL_LOG = Path(r'D:/work/.lab-calls.log')
 LEGACY_CALL_LOG = Path.home() / '.dsh' / 'lab-calls.log'
 CALL_LOG_MAX_BYTES = 8 * 1024 * 1024   # 8 MB 就滚一份，别无限长
 
@@ -203,12 +203,19 @@ def cmd_log(a: argparse.Namespace) -> int:
 # ------------------------------------------------------------- stage
 
 # 顺序敏感：长的先替换，否则 `~/.dsh` 会先被 `~` 吃掉
+# 2026-12-04 补正斜杠变体：05-reports 与 07-tools 里有 `~/...` 形式，
+# 旧规则只认反斜杠，脱敏漏网后扫描照报 [STOP]（132 行路径命中）。
 SCRUB_RULES = [
   (r'C:\\Users\\<user>\\AppData\\Local', '%LOCALAPPDATA%'),
+  (r'%LOCALAPPDATA%', '%LOCALAPPDATA%'),
   (r'C:\\Users\\<user>\\.dsh', '~/.dsh'),
+  (r'~/\.dsh', '~/.dsh'),
   (r'C:\\Users\\<user>', '~'),
+  (r'~', '~'),
   (r'E:\\DS公作区\\进阶-20261029', '.'),
+  (r'.', '.'),
   (r'E:\\DS公作区', 'D:\\work'),
+  (r'D:/work', 'D:/work'),
   (r'<user>', '<user>'),
   (r'用户|用户', '用户'),
 ]
@@ -224,7 +231,9 @@ SECRET_PATTERNS = [
   ('private-key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')),
   ('password', re.compile(r'(?i)\b(password|passwd|secret)\s*[:=]\s*[\'"][^\'"]{6,}[\'"]')),
   ('private-ip', re.compile(r'\b(192\.168|10\.\d{1,3}|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b')),
-  ('email', re.compile(r'\b[\w.+-]+@(?!users\.noreply\.github\.com)[\w-]+\.[\w.]{2,}\b')),
+  # 2026-12-04 修：`dsh-env-doctor@0.6.25` 这类「包名@版本」曾被当成邮箱误报（domain 以数字开头）。
+  # 真邮箱的域名首段不会是纯数字，所以排除 domain 以数字开头的情况。
+  ('email', re.compile(r'\b[\w.+-]+@(?!users\.noreply\.github\.com)(?!\d)[\w-]+\.[\w.]{2,}\b')),
 ]
 
 
@@ -884,7 +893,7 @@ def cmd_commit(a: argparse.Namespace) -> int:
   import subprocess
   import tempfile
 
-  git = Path(r'E:/DS公作区\tools\git\cmd\git.exe')
+  git = Path(r'D:/work\tools\git\cmd\git.exe')
   if not git.exists():
     print(f'[FAIL:能力缺失] 找不到便携版 git：{git}')
     return 2
@@ -1184,7 +1193,7 @@ def cmd_commit(a: argparse.Namespace) -> int:
         print('  实际：' + got.splitlines()[0])
         return 1
       print('[OK] commit ' + run('log', '-1', '--oneline').stdout.strip())
-      # 提醒挂在 commit 上而不是 push 上：本地仓库（E:/DS公作区）没有 remote，
+      # 提醒挂在 commit 上而不是 push 上：本地仓库（D:/work）没有 remote，
       # push 本来就会失败，但「这次提交没记日志」跟推没推成功无关。2026-11-07 实测踩到。
       _review_remind(repo)
       _sync_remind(staged, getattr(a, 'subject', None))
@@ -1776,7 +1785,7 @@ def build_parser() -> argparse.ArgumentParser:
   cm = sub.add_parser('commit', help='提交 + 推送（中文安全 / token 不进 config / 只重试临时性失败 / 回读校验）')
   cm.add_argument('-m', '--message', help='提交说明；多行用 --msg-file 更稳')
   cm.add_argument('--msg-file', dest='msg_file', help='从 UTF-8 文件读提交说明')
-  cm.add_argument('--repo', help='仓库目录，默认工作区根 E:/DS公作区')
+  cm.add_argument('--repo', help='仓库目录，默认工作区根 D:/work')
   cm.add_argument('--files', nargs='*', help='只暂存这些路径')
   cm.add_argument('--all', action='store_true', help='暂存全部改动（含未跟踪的新文件）')
   cm.add_argument('--no-push', dest='no_push', action='store_true', help='只提交不推送')
@@ -2763,7 +2772,7 @@ def _log_remind() -> None:
   try:
     if not DECISION_LOG.exists():
       return
-    git = Path(r'E:/DS公作区\tools\git\cmd\git.exe')
+    git = Path(r'D:/work\tools\git\cmd\git.exe')
     if not (ROOT / '.git').exists() or not git.exists():
       return
     r = subprocess.run((str(git), '-C', str(ROOT), 'log', '-1', '--format=%ct'),
@@ -2793,7 +2802,7 @@ def _home_repo_remind(exclude: Path | None = None) -> None:
   try:
     if exclude is not None and Path(exclude).resolve() == ROOT.resolve():
       return
-    git = Path(r'E:/DS公作区\tools\git\cmd\git.exe')
+    git = Path(r'D:/work\tools\git\cmd\git.exe')
     if not (ROOT / '.git').exists() or not git.exists():
       return
     r = subprocess.run((str(git), '-C', str(ROOT), 'status', '--porcelain'),
@@ -2802,7 +2811,7 @@ def _home_repo_remind(exclude: Path | None = None) -> None:
     lines = [ln for ln in (r.stdout or '').splitlines() if ln.strip()]
     if lines:
       print(f'[主仓库] {len(lines)} 个文件有改动没提交 —— 回滚点还是旧的')
-      print(r'  → cd E:/DS公作区 && git commit -m "..."')
+      print(r'  → cd D:/work && git commit -m "..."')
   except Exception:
     pass
 

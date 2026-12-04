@@ -1,14 +1,14 @@
 # dsh-chat-background 0.3.0 — 实现契约（三方共用）
 
 本文件是 Host / Client / Builder 三部分之间唯一的接口约定。任何一方改动这里的字段名、路径或语义，
-必须同步通知 Lead。所有文件都位于 `E:\DS公作区\dsh-chat-background`。
+必须同步通知 Lead。所有文件都位于 `D:\work\dsh-chat-background`。
 
 ## 0. 环境事实
 
 - Windows。Node.js 24（`node` 在 PATH 中）。无外网依赖，不要新增 npm 依赖。
 - Wallpaper Engine：`D:/SteamLibrary/steamapps/common/wallpaper_engine`
   - `bin/workshopcache.json`：367 条壁纸元数据（title/type/tags/filesize/subscriptiondate/workshopid）。
-  - `config.json`：`Administrator.general.wallpaperconfig.selectedwallpapers.Monitor0`
+  - `config.json`：`<user>.general.wallpaperconfig.selectedwallpapers.Monitor0`
     - `.file`：当前壁纸文件（绝对路径）
     - `.playlist.items`：播放列表（364 个文件绝对路径，顺序即 WE 里的显示顺序）
   - 创意工坊内容：`D:/SteamLibrary/steamapps/workshop/content/431960/<id>/`
@@ -16,10 +16,10 @@
     - 每个目录一般有 `project.json`、`preview.jpg|png|gif`、以及 `scene.pkg` / `*.mp4|webm` / `index.html`
 - ffmpeg：`E:/JianyingPro/10.6.0.14057/ffmpeg.exe`（构建时自动探测，探测顺序见 Builder 一节）。
 - Chrome：`C:/Program Files/Google/Chrome/Application/chrome.exe`（web 壁纸截图用）。
-- 缓存根目录（作者机上的真实路径）：`C:/Users/Administrator/.dsh/dsh-chat-background/wallpapers`
+- 缓存根目录（作者机上的真实路径）：`~/.dsh/dsh-chat-background/wallpapers`
   - 通用规则：`path.join(process.env.DSH_HOME || os.homedir() + '/.dsh', 'dsh-chat-background', 'wallpapers')`
   - 可用环境变量 `DSH_CHAT_BG_CACHE` 覆盖（测试用）。
-- 已安装 v0.2.0 的线上产物：`C:\Users\Administrator\.dsh\profiles\desktop\node_modules\dsh-chat-background`
+- 已安装 v0.2.0 的线上产物：`~/.dsh\profiles\desktop\node_modules\dsh-chat-background`
   （lib/index.js、lib/client.js，可作为风格参考，**不要修改线上目录**）。
 
 ## 1. 缓存目录布局
@@ -144,7 +144,7 @@ CLI：`node tools/build-library.mjs [--mode missing|force] [--cache <dir>] [--li
     与 `steamapps/workshop/content/431960`。
 - 元数据合并：workshopcache.json（title/type/tags/filesize/subscriptiondate）+ project.json
   （title/type/tags/file/preview，需去 BOM、容错解析）+ 目录名 id 兜底；
-  WE 文件夹树（`config.json` → `Administrator.general.browser.folders`）解析成 `folder` 字段。
+  WE 文件夹树（`config.json` → `<user>.general.browser.folders`）解析成 `folder` 字段。
 - 可见性过滤：读 `<cacheRoot>/visibility.json`，在排队前剔除不符合 `playlistOnly` / `hiddenFolders`
   的条目（见第 1 节）。
 - 静态图生成规则（全部输出 16:9，JPEG）：
@@ -270,6 +270,6 @@ localStorage 缓存、Host 配置同步、`__test` 导出、卸载清理），�
 ## 6. 硬性纪律
 
 - 只改自己 task 写作用域内的文件；共享文件（package.json、locale、icon、README、docs）由 Lead 负责。
-- 不要动 `C:/Users/Administrator/.dsh/profiles/desktop`、不要卸载/安装插件、不要重启 App。
+- 不要动 `~/.dsh/profiles/desktop`、不要卸载/安装插件、不要重启 App。
 - 不要读取/修改 369 个壁纸目录里的原始文件（只读）。
 - 中文注释、UTF-8、2 空格缩进，和现有 lib 代码风格一致。

@@ -106,8 +106,8 @@ cd (本地实验目录)\mine && node --test differential.test.mjs
 ## 七、复核
 
 ```bash
-ls E:/DS公作区/.tmp/study/hookable/package/dist/index.mjs     # 257 行
-cd E:/DS公作区/.tmp/study/mine && node --test differential.test.mjs
+ls D:/work/.tmp/study/hookable/package/dist/index.mjs     # 257 行
+cd D:/work/.tmp/study/mine && node --test differential.test.mjs
 ```
 
 ## 第二轮：拿上游的测试当尺子（2026-11-13 晚）

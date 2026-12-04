@@ -19,7 +19,7 @@
 | ffmpeg 子进程 | `~/.dsh/dsh-chat-background/wallpapers/stills` | 拒绝 |
 | ffmpeg 子进程 | `C:\Users\<user>\Downloads` | 拒绝 |
 | ffmpeg 子进程 | `%TEMP%` | 拒绝 |
-| ffmpeg 子进程 | 工作区 `E:\DS公作区\.tmp` | 成功 |
+| ffmpeg 子进程 | 工作区 `D:\work\.tmp` | 成功 |
 | node / PowerShell（宿主进程） | `~/.dsh/.../stills` | 成功 |
 
 即：受限沙箱只允许**子进程**写工作区，而宿主进程能写 `.dsh`。

@@ -408,7 +408,7 @@ PATH_OPTIONS = [
              "只能反映已经存在的东西，做不出新画面",
              "截图里目标元素确实出现，不是「差不多」"),
             ("E", "本地部署生图（ComfyUI + FLUX 3 Klein int8）",
-             "**已装可用**（2026-11-16 实测）：`E:/DS公作区/ComfyUI`，FLUX 3 Klein int8 5.43 GB + "
+             "**已装可用**（2026-11-16 实测）：`D:/work/ComfyUI`，FLUX 3 Klein int8 5.43 GB + "
              "Qwen3-VL-4B 文本编码器 5.0 GB + FLUX.2 VAE 0.31 GB；驱动 621.24 / torch 2.10.0+cu130；"
              "**34–38 秒/张 1024×1024（20 步）**；无水印、无审查、断网可用、可上 LoRA 锁风格；"
              "写实能力明显强于 cogview，图内文字也比 API 准",
@@ -420,7 +420,7 @@ PATH_OPTIONS = [
              "有没有 `comfy_quant` 键；③ **装驱动前必须关掉占 GPU 的进程**——ComfyUI 占着会让 NVIDIA "
              "安装器静默退出、不留日志、版本不变；④ 安装器**不兼容中文路径**，先复制到 `C:/Windows/Temp` 再跑；"
              "⑤ `comfy_kitchen` 需打两处补丁（`list[int]`→`typing.List[int]` 55 处 + sage_attention 认 disabled 状态），"
-             "脚本在 `E:/DS公作区/dsh-plugin-iterate/patch-comfy-kitchen.py`；"
+             "脚本在 `D:/work/dsh-plugin-iterate/patch-comfy-kitchen.py`；"
              "⑥ **采样器用 `er_sde` + `sgm_uniform`，别用 `karras`**（2026-11-16 四组实测：er_sde 比 euler+simple "
              "快 2.4 秒且光影更好；`dpmpp_2m+karras` / `euler+karras` 两张都会把人物**幼态化**——"
              "铠甲纹理听着更多，其实是噪点能量全堆在纹理上、把脸磨成娃娃）；"
@@ -887,7 +887,7 @@ PATH_OPTIONS = [
              "scoped 包要手工建 scope 目录 + junction；hoisted node_modules 没有 autolink，得自己补",
              "node -e createRequire(<profile>/package.json).resolve(<bundle>) 能输出入口文件路径"),
             ("AE", "ComfyUI 节点静默消失：源码在 + 依赖缺 → 整模块 import 失败 → 节点不注册也不报错",
-              "2026-12-02 UpscaleModelLoader/ImageUpscaleWithModel 不出现：E:/DS公作区/ComfyUI/comfy_extras/nodes_upscale_model.py 第 2 行是 from spandrel import ModelLoader, ImageModelDescriptor，而 import spandrel 报 ModuleNotFoundError → 整个模块 import 失败、ComfyUI 静默跳过。pip install spandrel 清华源报 Could not find a version (from versions: none)，换阿里源 -i https://mirrors.aliyun.com/pypi/simple 成功，重启后节点出现",
+              "2026-12-02 UpscaleModelLoader/ImageUpscaleWithModel 不出现：D:/work/ComfyUI/comfy_extras/nodes_upscale_model.py 第 2 行是 from spandrel import ModelLoader, ImageModelDescriptor，而 import spandrel 报 ModuleNotFoundError → 整个模块 import 失败、ComfyUI 静默跳过。pip install spandrel 清华源报 Could not find a version (from versions: none)，换阿里源 -i https://mirrors.aliyun.com/pypi/simple 成功，重启后节点出现",
               "要逐个模块 import 才能定位；装完必须重启 ComfyUI 才注册节点；ComfyUI 日志不会主动报某模块 import 失败",
               "节点缺失先查依赖（python -c import 模块）而不是猜版本；装完重启后节点树里能搜到才算恢复"),
 
@@ -896,7 +896,7 @@ PATH_OPTIONS = [
              "装/升触发 pnpm 重算约 2 秒，失败会留半装状态；旧设置不迁移要重新开开关；手改 patch 的锚点容易踩换行符",
              "插件列表显示新版本号且字段值是本次写入的；node -e 读 package.json 得 1.0.0；lab plugins 里 fiberPhase=active，重启后仍 active"),
             ("AG", "便携实例换机三处硬伤：profile 依赖路径按盘符重写、exFAT 无 ACL、GUI 进程检测",
-             "2026-12-02 在 U 盘上跑完整 DSH 实例时逐个撞出来：①profile 的 package.json 里 link:/file: 全是开发机的绝对路径（E:/DS公作区/...、<用户目录>/plugin-packages/...、桌宠桥 <用户目录>/AppData/...），换机器/换盘符就全断——写 fix-profile-links.ps1 用 $PSScriptRoot 取当前盘符做 regex 重写（link:[A-Za-z]:/DS公作区/ → link:${drive}:/workspace/ 等），桌宠桥整行删；②exFAT/FAT 卷没有 NTFS ACL，owner 恒 everyone，巡检的「工作区 owner 不是当前用户」是拿 NTFS 尺子量 U 盘——按 Get-Volume 的 FileSystemType 判，exFAT/FAT32/FAT/udf 直接豁免并注明原因；③GUI 启动检测别用 ExecutablePath 精确匹配（U 盘 exe 可能 redirect 到别的路径），改按 PID/窗口核。验证：fix 脚本跑第二遍必须输出「无需修正」（幂等）。",
+             "2026-12-02 在 U 盘上跑完整 DSH 实例时逐个撞出来：①profile 的 package.json 里 link:/file: 全是开发机的绝对路径（D:/work/...、<用户目录>/plugin-packages/...、桌宠桥 <用户目录>/AppData/...），换机器/换盘符就全断——写 fix-profile-links.ps1 用 $PSScriptRoot 取当前盘符做 regex 重写（link:[A-Za-z]:/DS公作区/ → link:${drive}:/workspace/ 等），桌宠桥整行删；②exFAT/FAT 卷没有 NTFS ACL，owner 恒 everyone，巡检的「工作区 owner 不是当前用户」是拿 NTFS 尺子量 U 盘——按 Get-Volume 的 FileSystemType 判，exFAT/FAT32/FAT/udf 直接豁免并注明原因；③GUI 启动检测别用 ExecutablePath 精确匹配（U 盘 exe 可能 redirect 到别的路径），改按 PID/窗口核。验证：fix 脚本跑第二遍必须输出「无需修正」（幂等）。",
              "fix 脚本要处理三类路径（工作区/plugin-packages/桌宠桥），漏一类就换机即断",
              "fix-profile-links.ps1 跑第二遍输出「无需修正」；换机后启动实例，env_doctor 的 workspace owner 检查应豁免而非 FAIL"),
             ("AH", "工具用得少 ≠ 该删：判据是「有没有被替代/遗忘」，不是「用了几次」",
@@ -904,7 +904,7 @@ PATH_OPTIONS = [
              "低频工具占着清单位置，要定期回看有没有被新能力替代",
              "每个工具问两句：它解决的那个场景现在还在吗？有没有更新的东西替它做了？两个都否 → 才考虑删"),
             ("AI", "从可移动盘启动便携实例：先修 profile 绝对路径，再谈能不能开",
-             r"2026-12-03 实测：`G:\启动大肥鱼.bat` 原版把 `fix-profile-links.ps1` 的路径写成 `%HERE%\fix-profile-links.ps1`（实际在 `G:\workspace\tools\portable\`），powershell 每次报「找不到文件」——用户看到的就是那个窗口、不是 DSH 本身；另有两坑：全程无 `pause` 导致闪退看不到原因、`chcp 65001` 配 GBK 编码的 bat 中文乱码。修复版 1,353 B / 46 行 / GBK+CRLF：`chcp 936` + 正确路径 + `if exist` 检查 + 三步进度提示 + `timeout /t 8` 保窗。判据：便携实例的 profile 里全是 `link:E:/DS公作区/...` 这种绝对路径，换盘符就断 → 启动器必须先跑修复器，再起 exe。",
+             r"2026-12-03 实测：`G:\启动大肥鱼.bat` 原版把 `fix-profile-links.ps1` 的路径写成 `%HERE%\fix-profile-links.ps1`（实际在 `G:\workspace\tools\portable\`），powershell 每次报「找不到文件」——用户看到的就是那个窗口、不是 DSH 本身；另有两坑：全程无 `pause` 导致闪退看不到原因、`chcp 65001` 配 GBK 编码的 bat 中文乱码。修复版 1,353 B / 46 行 / GBK+CRLF：`chcp 936` + 正确路径 + `if exist` 检查 + 三步进度提示 + `timeout /t 8` 保窗。判据：便携实例的 profile 里全是 `link:D:/work/...` 这种绝对路径，换盘符就断 → 启动器必须先跑修复器，再起 exe。",
              "每次启动多跑一个 powershell 步骤（约 1 秒）；bat 多 30 行",
              "双击入口后出来的是 cmd 窗口还是 DSH 窗口；`fix-profile-links.ps1` 输出「已按当前盘符修正」；exe 不存在时 bat 会 pause 而不是闪退"),
         ],
@@ -980,7 +980,7 @@ PATH_OPTIONS = [
              "七面逐项过要 15–25 分钟，比三面贵；但漏一面的代价是「下次用旧结论」——而且 selfcheck 查不出索引表过期、版本号漂移、记忆里的旧数字，只有逐面点名才拆得掉（`lab sync --fresh` 2026-11-22 起能补上「索引 vs 内容」这一环，但仍查不出记忆里的旧数字）。2026-11-17 两次漏面都是这个原因：改完代码只改了记忆，_索引.md 和旧记忆里的「14 个」都是用户问才发现的",
              "`git log --oneline -5` 能看到记忆/路线库/文档各自有提交；`lab selfcheck` 0 漂移；`grep -r \"<新版本号>\" 架构文档` 有命中；记忆里的版本号与 `node_modules/<pkg>/package.json` 一致"),
             ("L", "安装器报错或静默失败：先换英文路径、再退托盘（2026-11-25 实测 0.2.2-rc.3→rc.5）",
-             "两个坑都是真的：①安装包放在中文路径（如 E:/DS公作区/.tmp）时 NSIS 解压自身失败，弹 NSIS Error: Error writing temporary file. Make sure your temp folder is valid.——看着像 TEMP 坏了，其实是 ANSI 路径乱码；复制到 C:/Users/<user>/Downloads/ 立刻正常。②DSH 关窗口后还在托盘里，安装器检测到就要求退出托盘后重试，Stop-Process 关进程也不够。另：静默 /S 在本机三份安装包全部 exit code 2（WMI 脱离进程树、DSH 全关也一样）→ 不折腾静默，直接手动双击。装前整目录 robocopy 预览备份（1.05 GB，还原 7 秒），装后验三样：runtime.json 的 desktopVersion、lab plugins 的 TOTAL 21、env_doctor only=health 21/21。",
+             "两个坑都是真的：①安装包放在中文路径（如 D:/work/.tmp）时 NSIS 解压自身失败，弹 NSIS Error: Error writing temporary file. Make sure your temp folder is valid.——看着像 TEMP 坏了，其实是 ANSI 路径乱码；复制到 ~/Downloads/ 立刻正常。②DSH 关窗口后还在托盘里，安装器检测到就要求退出托盘后重试，Stop-Process 关进程也不够。另：静默 /S 在本机三份安装包全部 exit code 2（WMI 脱离进程树、DSH 全关也一样）→ 不折腾静默，直接手动双击。装前整目录 robocopy 预览备份（1.05 GB，还原 7 秒），装后验三样：runtime.json 的 desktopVersion、lab plugins 的 TOTAL 21、env_doctor only=health 21/21。",
              "手动点 4-5 下约 1 分钟，DSH 会断一次；装成 0.2.3-alpha 系列（Cordis 4.0 大改）会让 21 个插件全挂、会话起不来（症状：打不开/要求禁用插件/新对话开不了/工作区消失），只能升同系列 rc。",
              "runtime.json 的 desktopVersion 变了、exe mtime 跟着变；lab plugins 仍 TOTAL 21 (client bundle: 12)；env_doctor only=health 21 个全能加载；DSH 能正常开会话。"),
         ],
@@ -2569,7 +2569,7 @@ PATH_OPTIONS = [
         "routes": [
             ("A", "lab stage + lab commit（发布流水线）",
              "按清单拷贝 + 三层脱敏 + 凭证扫描 + 只重试临时性失败 + 回读校验",
-             "只对 repos/dafeiyu-lab 有效，清单要逐文件写；**`lab stage` 的默认 repo 是工作区根**（`tools/lab/lab.py:36`），不写 `--repo repos/dafeiyu-lab` 会把清单里的 57 个文件摊到工作区根 `E:/DS公作区/`并新建 6 个分类目录（2026-11-13 实测 75 个文件，事后要用 trash.ps1 清）",
+             "只对 repos/dafeiyu-lab 有效，清单要逐文件写；**`lab stage` 的默认 repo 是工作区根**（`tools/lab/lab.py:36`），不写 `--repo repos/dafeiyu-lab` 会把清单里的 57 个文件摊到工作区根 `D:/work/`并新建 6 个分类目录（2026-11-13 实测 75 个文件，事后要用 trash.ps1 清）",
              "远端 tree sha 和本地一致"),
             ("B", "tools/gh-login/ghctl.py",
              "sync/readme/meta/release/whoami/use/issue 全套",
@@ -2596,7 +2596,7 @@ PATH_OPTIONS = [
              "删 repository 等于暂时丢源码链接，发版后要加回。git rebase 解冲突后必须 grep -rn \"^<<<<<<<\\|^>>>>>>>\" 再 add——我漏了 dsh-vision/package.json，带冲突标记的文件在 main 上躺了一天。npm 用恢复码会触发 72 小时安全冻结，别用；走 TOTP 或 GitHub Actions OIDC。",
              "npm view @un10086/<pkg> version 是目标版本；gh pr view <n> --json state,mergeable 是 OPEN/MERGEABLE；curl -sIL <tarball> 返回 200。"),
             ("H", "要网页级 GitHub 访问：别搬他的 profile，用密码在我自己的 profile 里登一次",
-             "复制别人 Edge 的 profile 拿不到登录态（Edge 155 App-Bound Encryption 把 cookie 密钥绑死原路径+系统服务，复制到别处解不开，会重定向到 /login?return_to=）。正确做法：窗口模式 Edge 打开 github.com/login（headless 时 document.body 为 null，表单拿不到）→ CDP 填账号密码（存在 C:/Users/<user>/.dsh/secrets/github-password.txt）→ 2FA 页点 More options → Authenticator app → 填 6 位 TOTP → profile 固定放 C:/Users/<user>/.dsh/browsers/github，之后 headless 启动也保持登录",
+             "复制别人 Edge 的 profile 拿不到登录态（Edge 155 App-Bound Encryption 把 cookie 密钥绑死原路径+系统服务，复制到别处解不开，会重定向到 /login?return_to=）。正确做法：窗口模式 Edge 打开 github.com/login（headless 时 document.body 为 null，表单拿不到）→ CDP 填账号密码（存在 ~/.dsh/secrets/github-password.txt）→ 2FA 页点 More options → Authenticator app → 填 6 位 TOTP → profile 固定放 ~/.dsh/browsers/github，之后 headless 启动也保持登录",
              "profile 118 MB 含等同账号本人的凭据；不拷别处、不进 git、不进 .tmp（会被清理扫走）；密码和恢复码同目录管理",
              "打开 github.com/settings/profile 查 meta[name=user-login] 是否为 Uneadlight；失败时先 curl -o NUL -w '%{http_code} %{time_total}' --max-time 15 https://github.com/ 分清是网络没通还是方案不对（实测 21:47 超时 21s、22:20 通 0.97s，api.github.com 一直 200）"),
             ("I", "npm 发布：用 Granular Access Token（勾绕过 2FA）直发官方源，不用密码/OTP/扫码",
@@ -3275,7 +3275,7 @@ PATH_OPTIONS = [
              "归档后下次提 PR 前能先看一遍",
              "要写，不是看一眼就完；写的时候容易写成「他不懂」，"
              "要逼自己写「我原来错在哪」",
-             "E:/DS公作区/学习计划/01-编程/读码笔记/盲区清单.md 存在，"
+             "D:/work/学习计划/01-编程/读码笔记/盲区清单.md 存在，"
              "每条带 PR 链接 + 被拒原因 + 我原来错在哪"),
             ("D", "定期查（每周一次，记在决策日志）",
              "不会忘；能发现「晾了三周该催一下」或「已经关了该归档」",
@@ -3829,7 +3829,7 @@ PATH_OPTIONS = [
                   "同步",
                   "镜像",
                   "robocopy", "U 盘", "随身携带", "列清单"),
-        "tools": ("pwsh", "E:/DS公作区/tools/trash.ps1"),
+        "tools": ("pwsh", "D:/work/tools/trash.ps1"),
         "routes": [
             ("A", "先算账：哪些目录真占地方，别凭印象",
              "`Get-ChildItem <盘>:\\ -Directory -Force -EA SilentlyContinue | ForEach-Object { "
@@ -3840,7 +3840,7 @@ PATH_OPTIONS = [
              "「用户说少了 10 GB」和「实际找到 8.4 GB」对不上是常态，差额在系统保留/还原点里（见 F）",
              "能列出 top 15 目录 + 每个的真实 MB + 合计，且合计与「磁盘 Free 变化」量级对得上"),
             ("B", "进回收站 ≠ 释放空间，必须清空才算",
-             "`E:/DS公作区/tools/trash.ps1` 把文件移到 `$RECYCLE.BIN`——文件只是换了个地方存，磁盘 Free 一点不变。"
+             "`D:/work/tools/trash.ps1` 把文件移到 `$RECYCLE.BIN`——文件只是换了个地方存，磁盘 Free 一点不变。"
              "要真释放：`Clear-RecycleBin -DriveLetter C,E -Force`（2026-11-16 实测 C +2.34 GB / E +5.52 GB）",
              "①清空不可恢复，但回收站里的东西本来就是打算删的；"
              "②`Clear-RecycleBin` 有时报「cannot find the file specified」却仍然释放了，别看报错以为失败；"
@@ -3985,7 +3985,7 @@ PATH_OPTIONS = [
                   "有没有现成的", "现成的", "重复建设", "已经有了", "工具选型",
                   "选工具", "用哪个", "有没有更好的",
                   "试一下", "DDIA", "原著", "原版书", "翻译版", "中文翻译", "读原版", "知识形状", "星形域", "本质点", "独立线", "知识管理"),
-        "tools": ("E:/DS公作区/自进化/路线图.md", "E:/DS公作区/学习计划", "lab tier"),
+        "tools": ("D:/work/自进化/路线图.md", "D:/work/学习计划", "lab tier"),
         "routes": [
             ("A", "先定「学完要能交付什么」，再找资料",
              "从目标反推产出：比如学 Blender 的目标不是「看完教程」，是「能建出一个可交付的场景」；"
@@ -4008,7 +4008,7 @@ PATH_OPTIONS = [
              "能指出「他什么时候说过不要自己定方向」（记忆 id 或消息 ref）；指不出说明我在凭印象替自己做主"),
 
             ("D", "学到的写进路线库和记忆，不留在脑子里",
-             "一次学会的东西，当天写进 `E:/DS公作区/tools/lab/tier_domains.py` 对应域（或新建域），"
+             "一次学会的东西，当天写进 `D:/work/tools/lab/tier_domains.py` 对应域（或新建域），"
              "并把「坑」写成判据；同时写一条记忆（带复核命令）。**不写 = 下一个我不知道**",
              "写要花 10–20 分钟，而且经常觉得「这么简单不用记」——恰恰简单的才反复踩",
              "`lab tier \"<那次的问题原话>\"` 能命中那条路线；`memory_search \"<关键词>\"` 能取回记忆正文"),
@@ -4034,7 +4034,7 @@ PATH_OPTIONS = [
              "不是「标准做法」**）；"
              "**五、变更史**——git log、CHANGELOG、issue 里「为什么这么改」（比当前代码更能看出坑）；"
              "**六、会议与视频**——PyCon / QCon / GDC 演讲录像、技术视频（**视频只给名称、讲解未必准，要自己去仓库验证**）；"
-             "另有本地资产：插件索引 `E:/DS公作区/插件库/awesome-index.json`（5,437 条，看有没有现成轮子）。"
+             "另有本地资产：插件索引 `D:/work/插件库/awesome-index.json`（5,437 条，看有没有现成轮子）。"
              "③ **跟自身能力对比**：我现在用什么做这件事（写出具体命令）／ 它比我强在哪（必须是"
              "「我做不到的某件具体事」，不是「它有这个功能」）／ 代价是什么（钱/维护/学习/风险）。"
              "三条走完仍然空手，才允许自己想——**空手不等于没查，要能说出「我查了 X，没有」**",
@@ -4065,7 +4065,7 @@ PATH_OPTIONS = [
              "（85,681 星，差 8.7 倍），而且已经封装成 `tools/hyperframes.ps1`——做片子时压根没想起它。"
              "同一天 `lab wrap` 那次「我提的方案一半多余」是同形：那个位置本来就在跑 sync。"
              "**查的顺序**：①`lab pre \"<要干的事>\"` ②`memory_search \"<工具/能力关键词>\"` "
-             "③`ls E:/DS公作区/tools/` 看有没有现成封装脚本 ④`npm ls -g --depth=0` / `pip list` 看装过什么",
+             "③`ls D:/work/tools/` 看有没有现成封装脚本 ④`npm ls -g --depth=0` / `pip list` 看装过什么",
              "多花 1–2 分钟查；而且本地工具往往只覆盖一部分，查完还是要装",
              "能说出「我查了 pre / memory_search / tools 目录 / 全局包四个地方，本地没有」；"
              "说不出来就说明在凭印象判断"),

@@ -85,7 +85,7 @@ def collect() -> tuple[Counter[str], int]:
     return counter, sessions
 
 
-LAB_CALLS = Path(r"E:/DS公作区/.lab-calls.log")
+LAB_CALLS = Path(r"D:/work/.lab-calls.log")
 LEGACY_LAB_CALLS = Path.home() / ".dsh" / "lab-calls.log"
 LAB_PY = Path(__file__).with_name("lab.py")
 

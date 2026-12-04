@@ -35,14 +35,14 @@ https://github.com/login?return_to=https%3A%2F%2Fgithub.com%2Fsettings%2Fprofile
 
    ```bash
    msedge.exe --remote-debugging-port=9222 \
-     --user-data-dir="C:/Users/Administrator/.dsh/browsers/github" \
+     --user-data-dir="~/.dsh/browsers/github" \
      --no-first-run --no-default-browser-check \
      "https://github.com/login"
    ```
 
    ⚠️ **必须窗口模式**：headless 打开 `github.com/login` 时 `document.body` 是 `null`（HTML 卡在 17K 字符不动，等 60 秒也一样），表单元素拿不到。首页能开，登录页不行。
 
-2. **填表单提交**（CDP eval，密码从 `C:\Users\Administrator\.dsh\secrets\github-password.txt` 读，不落进命令历史）：
+2. **填表单提交**（CDP eval，密码从 `~/.dsh\secrets\github-password.txt` 读，不落进命令历史）：
 
    ```js
    const u = document.querySelector('#login_field');
@@ -62,7 +62,7 @@ https://github.com/login?return_to=https%3A%2F%2Fgithub.com%2Fsettings%2Fprofile
 4. **登录成功后，profile 固定保留**：
 
    ```
-   C:\Users\Administrator\.dsh\browsers\github   （118 MB，含凭据）
+   ~/.dsh\browsers\github   （118 MB，含凭据）
    ```
 
    选 `.dsh` 的理由：**不在 git 仓库里**、也不在 `.tmp`（不会被清理脚本扫走）。
@@ -73,7 +73,7 @@ https://github.com/login?return_to=https%3A%2F%2Fgithub.com%2Fsettings%2Fprofile
 # 1. 关掉浏览器
 # 2. 用同一 profile 以 headless 重启
 msedge.exe --headless=new --remote-debugging-port=9222 \
-  --user-data-dir="C:/Users/Administrator/.dsh/browsers/github" --disable-gpu about:blank
+  --user-data-dir="~/.dsh/browsers/github" --disable-gpu about:blank
 
 # 3. 打开设置页，查 meta
 # 结果：{"title":"Your profile","url":"https://github.com/settings/profile","user_login":"Uneadlight"}
@@ -83,7 +83,7 @@ msedge.exe --headless=new --remote-debugging-port=9222 \
 
 ### 启动脚本
 
-`E:\DS公作区\tools\gh-browser.cmd`
+`D:\work\tools\gh-browser.cmd`
 
 ```cmd
 gh-browser.cmd           :: 窗口模式（任何页面都能渲染）
@@ -108,9 +108,9 @@ gh-browser.cmd headless  :: 无头模式 + CDP 9222
 
 | 资产 | 位置 | 级别 |
 | --- | --- | --- |
-| GitHub 密码 | `C:\Users\Administrator\.dsh\secrets\github-password.txt` | 等同账号本人 |
+| GitHub 密码 | `~/.dsh\secrets\github-password.txt` | 等同账号本人 |
 | 恢复码（10 个一次性） | 同上目录 `github-recovery-codes.txt` | 丢失 2FA 设备时的最后手段 |
-| 登录态 profile | `C:\Users\Administrator\.dsh\browsers\github` | 谁拿到谁就能用这个账号 |
+| 登录态 profile | `~/.dsh\browsers\github` | 谁拿到谁就能用这个账号 |
 
 三条自我约束：
 

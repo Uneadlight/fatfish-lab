@@ -282,7 +282,7 @@ test('idFromWorkshopPath / 播放列表 / 当前壁纸解析', () => {
   assert.equal(idFromWorkshopPath(null), null)
 
   const config = {
-    Administrator: {
+    <user>: {
       general: {
         wallpaperconfig: {
           selectedwallpapers: {
@@ -455,7 +455,7 @@ test('端到端：--limit 3 生成缓存，再次 --mode missing 幂等', (t) =>
 
 test('collectFolderMap 解析 WE 文件夹树（含嵌套子文件夹）', () => {
   const config = {
-    Administrator: {
+    <user>: {
       general: {
         browser: {
           folders: [

@@ -355,11 +355,11 @@ export function idFromWorkshopPath(file) {
 export function getMonitorConfig(config) {
   return (
     config &&
-    config.Administrator &&
-    config.Administrator.general &&
-    config.Administrator.general.wallpaperconfig &&
-    config.Administrator.general.wallpaperconfig.selectedwallpapers &&
-    config.Administrator.general.wallpaperconfig.selectedwallpapers.Monitor0
+    config.<user> &&
+    config.<user>.general &&
+    config.<user>.general.wallpaperconfig &&
+    config.<user>.general.wallpaperconfig.selectedwallpapers &&
+    config.<user>.general.wallpaperconfig.selectedwallpapers.Monitor0
   ) || null
 }
 
@@ -394,10 +394,10 @@ export function collectFolderMap(config) {
   const map = new Map()
   const folders =
     config &&
-    config.Administrator &&
-    config.Administrator.general &&
-    config.Administrator.general.browser &&
-    config.Administrator.general.browser.folders
+    config.<user> &&
+    config.<user>.general &&
+    config.<user>.general.browser &&
+    config.<user>.general.browser.folders
   if (!Array.isArray(folders)) return map
   const walk = (node, parentPath) => {
     if (!node || typeof node !== 'object') return
@@ -1071,11 +1071,11 @@ function tmpSibling(file) {
  * 起因：本会话里点「重新扫描」，新订阅的那张每次报
  * `Could not open file : ...jpg.tmp-...` / `Permission denied`。
  * 实测对照（同一台机器、同一个 ffmpeg）：
- *   ffmpeg 写 C:\Users\Administrator\.dsh\...\stills      → 拒绝
- *   ffmpeg 写 C:\Users\Administrator\.dsh\...\wallpapers  → 拒绝
- *   ffmpeg 写 C:\Users\Administrator\Downloads            → 拒绝
+ *   ffmpeg 写 ~/.dsh\...\stills      → 拒绝
+ *   ffmpeg 写 ~/.dsh\...\wallpapers  → 拒绝
+ *   ffmpeg 写 ~\Downloads            → 拒绝
  *   ffmpeg 写 C:\Users\ADMINI~1\AppData\Local\Temp        → 拒绝
- *   ffmpeg 写 E:\DS公作区\.tmp                            → 成功
+ *   ffmpeg 写 D:\work\.tmp                            → 成功
  *   node / Copy-Item 写 ...\.dsh\...\stills               → 成功
  * 结论：**沙箱只允许子进程写工作区**，宿主进程能写 `.dsh`。
  * 解法：让 ffmpeg 输出到 stdout（`pipe:1`），完全不碰文件系统；

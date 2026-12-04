@@ -13,7 +13,7 @@ r"""把 dsh-* 插件发布到 npm 官方源。
   2. 账号 2FA 是 `auth-and-writes`（安全密钥，不是 TOTP），`--otp` 拿不到码；
      网页登录又要求「用另一台有 passkey 的设备扫码」，单机场景走不通。
      唯一可靠的路 = Granular Access Token（网页创建时勾「绕过 2FA」），存
-     `C:\Users\Administrator\.dsh\secrets\npm-token.txt`。
+     `~/.dsh\secrets\npm-token.txt`。
   3. 恢复码不能用于发布（npm 政策：用一个会冻结发布 72 小时）。
   4. token 末尾常被聊天里的标点污染（比如句号），用前必须核对长度 40
      （`npm_` + 36 字符）。
@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SECRET = Path(r"C:\Users\Administrator\.dsh\secrets\npm-token.txt")
+SECRET = Path(r"~/.dsh\secrets\npm-token.txt")
 REGISTRY = "https://registry.npmjs.org"
 
 DEFAULT_PKGS = ["dsh-env-doctor", "dsh-vision", "dsh-chat-background"]
