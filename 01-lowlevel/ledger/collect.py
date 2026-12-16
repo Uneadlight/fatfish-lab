@@ -45,21 +45,44 @@ def read_api_key() -> str:
 
 
 def fetch_balance(key: str) -> float:
-  request = urllib.request.Request(
-    BALANCE_URL,
-    headers={'Authorization': f'Bearer {key}', 'Accept': 'application/json'},
-  )
-  try:
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-      payload = json.loads(response.read().decode('utf-8'))
-  except urllib.error.HTTPError as exc:
-    raise SystemExit(f'[FAIL:执行失败] 余额接口返回 HTTP {exc.code}') from exc
-  except (urllib.error.URLError, TimeoutError) as exc:
-    raise SystemExit(f'[FAIL:执行失败] 余额接口连不上：{exc}') from exc
-  infos = payload.get('balance_infos') or []
-  if not infos:
-    raise SystemExit('[FAIL:执行失败] 余额接口没返回 balance_infos')
-  return float(infos[0]['total_balance'])
+  """取余额；对暂时性错误做有限重试（2026-12-16 加）。
+
+  计划任务日志里 12-13 ~ 12-16 多次 `[Errno 11001] getaddrinfo failed`，同一时刻
+  手动跑常常能通——计划任务常撞上刚唤醒/网络还没就绪的窗口。重试 3 次，等待
+  3/10/30 秒（总 43 秒）；HTTP 4xx（除 429）不重试，401 等重试也没用。
+  """
+  attempts = 4
+  delays = (3, 10, 30)
+  last_reason = ''
+  for attempt in range(1, attempts + 1):
+    request = urllib.request.Request(
+      BALANCE_URL,
+      headers={'Authorization': f'Bearer {key}', 'Accept': 'application/json'},
+    )
+    retryable = False
+    try:
+      with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        payload = json.loads(response.read().decode('utf-8'))
+      infos = payload.get('balance_infos') or []
+      if not infos:
+        last_reason = '余额接口没返回 balance_infos'
+        retryable = True
+      else:
+        return float(infos[0]['total_balance'])
+    except urllib.error.HTTPError as exc:
+      last_reason = f'HTTP {exc.code}'
+      if exc.code not in (429, 500, 502, 503, 504):
+        raise SystemExit(f'[FAIL:执行失败] 余额接口返回 HTTP {exc.code}') from exc
+      retryable = True
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+      last_reason = str(exc)
+      retryable = True
+    if not retryable or attempt == attempts:
+      break
+    wait = delays[min(attempt - 1, len(delays) - 1)]
+    print(f'[WARN] 第 {attempt}/{attempts} 次取余额失败：{last_reason}；{wait}s 后重试', flush=True)
+    time.sleep(wait)
+  raise SystemExit(f'[FAIL:执行失败] 余额接口连不上（尝试 {attempts} 次）：{last_reason}')
 
 
 def state_path(prefix: Path) -> Path:
