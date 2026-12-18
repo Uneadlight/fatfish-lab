@@ -1,5 +1,18 @@
 # dsh-env-doctor 变更日志
 
+## v0.6.28（2026-12-14）记忆五条线随预算翻倍
+
+- 用户 m09082 要求整体翻倍：`CHAR_BUDGET` 160,000→320,000（dsh-memory 0.6.25）。
+- 改法：`LIMIT_FIVE_CHARS` 90,000→180,000；`LIMIT_FIVES` 140→280；`LIMIT_COUNT` 600→1,200；`LIMIT_CHARS` 600,000→1,200,000；`LIMIT_INJECT_EST` 128,000→256,000（= 80% × 320,000，与 `lab selfcheck` 第 20 组自动对账一致）；另把旧注释里两处 `LIMIT_INJECT_EST = 96000` 改成文字（消除 selfcheck soft 提示）。
+- 同步：`自进化/mem-maintain.py` BUDGET 320,000 / imp5_chars 180,000 / fours 900 / total 1,200；`自进化/记忆库优化规则.md` 与 `memory-hygiene.md` 文档数值更新。
+
+## v0.6.27（2026-12-13）健康检查从「能 import」推进到「在跑」+ 死重量体积审计
+
+- 背景：今天连踩三个「health 全绿却实际没跑」的坑——dsh-ops 0.3 下加载了但 `tools.resolve` 不存在（工具全挂）、workflow-skill 的 patch 内嵌 `resolve()` 失败（skill 提供者挂）、dsh-fail-guard 从 12-02 起日志零写入实际没跑。`only=health` 只验 import 和入口存在，这三类全查不出；同时 `.dsh` 里 dsh-ops 目录 1.17 GB 死重量也没人报。用户 m04427 提议把维护流程的机械部分并进大内总管。
+- 改法：①`checkPluginLiveness()`——扫 `~/.dsh/devkit/*.log`，mtime 超过 7 天报 WARN「插件日志长期未更新」（日志停写通常意味着插件没在跑，但不排除它本来就不写日志，所以只报 WARN 不报 FAIL）；②`checkInventory()`——新增「死重量」段：profile `dependencies` 里但不在 `bundles` 里的包，按 `dirSizeBytes()` 体积 ≥50 MB 报 INFO，**体积 = 包本体（node_modules）+ 同名运行时数据目录（`~/.dsh/<短名>`）一起算**（2026-12-13 实测：dsh-ops 包本体只有 134 MB，MSYS 工具链 1.17 GB 在 `~/.dsh/dsh-ops`，只算包本体会把真正的死重量藏起来）；③快档巡检（30 分钟）接入 `checkPluginLiveness()`；慢档（6 小时）接入 `checkPluginHealth()` + `checkInventory()`；`only=health` 也带上 liveness。
+- 验证：`node --check` SYNTAX_OK；`readJson`/`dirSizeBytes`/`checkPluginLiveness` 定义与调用点齐全（grep 核对）。2026-12-13 17:16 重启后实测：`only=health` 出现「插件日志新鲜度 1 个日志文件，均在 7 天内有写入」；`only=inventory` 报出「死重量：dsh-ops 134.2 MB（1139 文件）」——随后补上数据目录体积（同版本内修正，见上）。
+- 判据：**检查器「能加载」只是及格线，「在跑」才是上线**——health 全绿不等于功能可用；只报事实（日志停写/体积大），不替人决定修不修。
+- 注意：`link:` 安装，**需重启 DSH 生效**。
 ## v0.6.26（2026-12-03）自动化覆盖矩阵改从「系统里实际注册的任务」推导，删掉手工登记表
 
 - 背景：`AUTOMATION_MAP` 是手工登记表，2026-11-30 清空后（两个迭代任务按用户批准删除）就成了**空数组**——`checkAutomation()` 和 `checkInventory()` 两处遍历它，等于**整个自动化覆盖矩阵静默停摆**；新增计划任务也不会被检查。用户 2026-12-03 要求「那个小优化做了吧，小尾巴不要留」。

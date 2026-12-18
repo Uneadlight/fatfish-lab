@@ -339,14 +339,14 @@ function checkMemories() {
   //   ② 「4/5 > 80 条」这条线量的东西已经不影响成本了——条数只决定索引行数，行数已经算进字符里。
   // 新口径：4/5 按 80 字符/条并入注入估算；**删掉 4/5 条数线**，让字符线单独说话。
   // 判据：条数是近似指标，字符是硬指标；近似指标不能否定精确指标（同 2026-11-07 那次修正）。
-  const LIMIT_FIVE_CHARS = 90000; // 2026-11-20 用户 m05927：48,000 → 90,000（对齐 mem-maintain 口径）
+  const LIMIT_FIVE_CHARS = 180000; // 2026-11-20 用户 m05927：48,000 → 90,000（对齐 mem-maintain 口径）；2026-12-14 用户 m09082 翻倍：90,000 → 180,000
   // 2026-11-19 用户 m19150 调 60 → 70。理由不是「5/5 变多了」，是**消提醒的办法不该只有一个**：
   //   「让这条提醒消失，还有一个办法：更改他提醒的上限……那些真正重要的、足 5/5 的，没必要
   //    为了让提醒消失就故意往下降。当他真的属于最重要的那一条线的时候，你可以通过提高提醒上限
   //    让这条提醒消失。」
   // 我 2026-11-18 降了 7 条 5/5 的**真实动机是「让这条提醒消失」**——把告警清零当成了目标。
   // 告警线警示的是「量」，不是「某条记忆的价值」；量大了就抬线，不该拿重要性去凑数。
-  const LIMIT_FIVES = 140; // 2026-11-20 用户要求翻倍 70 → 140
+  const LIMIT_FIVES = 280; // 2026-11-20 用户要求翻倍 70 → 140；2026-12-14 用户 m09082 翻倍：140 → 280
   // 2026-11-13 用户要求调高上限（原 200 条 / 150,000 字符）。口径依据：
   //   条数只决定索引行数——4/5 起每条一行 80 字符，260 条 ≈ 20,800 字符索引，
   //   加上 5/5 全量 21,934，注入估算仍只到 96,000 报警线的 ~45%；
@@ -354,7 +354,7 @@ function checkMemories() {
   // 2026-11-18 再调到 210,000（用户 m17012「这颗也都可以适当提高上限的」）。口径变了：
   //   v0.6.17 起 5/5 全文注入加了 **条数上限** `MAX_FIVES_INJECT`（12 → 18），
   //   所以「活跃正文总量」不再等于「每轮注入量」——真正决定成本的是下面那条
-  //   `LIMIT_INJECT_EST = 96000`（`5/5 全文 + 4/5 索引行`），当前实测才 ~57,000，占线 59%。
+  //   估算注入线（当时 96,000；5/5 全文 + 4/5 索引行），当前实测才 ~57,000，占线 59%。
   //   正文上限按「260 条 × 800 字符」= 208,000，取 **210,000** 留一点余量。
   //   这不是「改尺子迁就现状」：当初 190,000 是按「5/5 全量注入」推的，机制变了尺子该跟着变；
   //   如果哪天 `LIMIT_INJECT_EST` 也顶到线，那才是真要净化。
@@ -362,16 +362,16 @@ function checkMemories() {
   // 这次是**先查后改**：告警写的是「活跃条数 266 > 260」，而 `[OK] 记忆库正常` 那条
   // 同时报「正文 201,871 字符」——说明报的是**条数线**，不是字符线（字符线 300,000 早就放宽了）。
   // 口径依据：条数只决定索引行数，266 条 × 80 = 21,280 字符；真正决定成本的是
-  // `LIMIT_INJECT_EST = 96000`，当前实测 ~36,000（约 37%），离顶线还远。
+  // 估算注入线（当时 96,000），当前实测 ~36,000（约 37%），离顶线还远。
   // 260 是 2026-11-13 定的，那时约 240 条；266 是正常增长（每天写 2-5 条）。
   // **300 是上限不是常态**：到了 300 就该真合并同类条目，而不是再抬一次线。
-  const LIMIT_COUNT = 600; // 2026-11-20 用户要求翻倍 300 → 600
+  const LIMIT_COUNT = 1200; // 2026-11-20 用户要求翻倍 300 → 600；2026-12-14 用户 m09082 翻倍：600 → 1,200
   // 2026-11-18 用户 m17037 再调：「留的余量太少了，提高到 300000 吧」。
   // 这条线量的只是「正文总量」（所有非废弃记忆的字符和），**不是每轮注入量**——
   // 后者由下面的 `LIMIT_INJECT_EST` 管。所以放宽它不会让成本失控，只是把「该不该清理」
   // 从「一超就报」变成「超额才报」。真正要盯的是 injectEst 那条线。
-  const LIMIT_CHARS = 600000; // 2026-11-20 用户要求翻倍 300,000 → 600,000
-  const LIMIT_INJECT_EST = 128000; // 2026-11-23：预算 120,000→160,000（80% 报警线 96,000→128,000）；先净化再加，见 dsh-memory/lib/index.js 的 CHAR_BUDGET 注释
+  const LIMIT_CHARS = 1200000; // 2026-11-20 用户要求翻倍 300,000 → 600,000；2026-12-14 用户 m09082 翻倍：600,000 → 1,200,000
+  const LIMIT_INJECT_EST = 256000; // 2026-11-23：预算 120,000→160,000（80% 报警线 96,000→128,000）；2026-12-14 用户 m09082：预算 160,000→320,000（80% 报警线 128,000→256,000），见 dsh-memory/lib/index.js 的 CHAR_BUDGET 注释
   const INDEX_LINE_CHARS = 80;
   // 2026-11-18：dsh-memory v0.6.17 起 5/5 全文注入加了**条数上限**（`MAX_FIVES_INJECT`，默认 18，
   // env `DSH_MEMORY_MAX_FIVES` 可覆盖），且 `pinned: true` 的 5/5 **优先注入、不参与 updatedAt 竞争**。
@@ -657,11 +657,14 @@ function checkConfigDrift() {
       } catch {
         // 文件刚被删又建回来，mtime 读不到不算问题
       }
+      // 2026-12-13：package.json 的 dsh.profile.bundles 变更在 0.3 下热加载（terminal/timeline 实测），
+      // 只有 dependencies 变更或 patch 的 insert/rows 变更才需要重启 → package.json 降为 INFO
+      const isPkg = file === PROFILE_PKG;
       out.push({
-        level: WARN,
-        title: "配置已改动，可能没重启",
-        detail: `${file} 内容在 ${changedAt} 被改写（哈希 ${base.slice(0, 8)} → ${now.slice(0, 8)}），DSH 仍在用旧配置`,
-        fix: "确认改动无误后重启 DSH",
+        level: isPkg ? INFO : WARN,
+        title: isPkg ? "package.json 已变更（bundles 变更在 0.3 热加载）" : "配置已改动，可能没重启",
+        detail: `${file} 内容在 ${changedAt} 被改写（哈希 ${base.slice(0, 8)} → ${now.slice(0, 8)}）` + (isPkg ? "；0.3 下 bundles 变更热加载，dependencies 变更才需重启" : "，DSH 仍在用旧配置"),
+        fix: isPkg ? null : "确认改动无误后重启 DSH",
       });
     } else {
       out.push({ level: OK, title: "配置未漂移", detail: `${file}（内容哈希与启动时一致）` });
@@ -829,8 +832,14 @@ function checkToolchain() {
 // 自研插件与本地工具（2026-10-25 新增：识图/Ollama/RapidOCR/ffmpeg）
 function checkLocalTools() {
   const out = [];
-  // 1) @local 自研插件：动态扫描目录（不再硬编码名单，装/删自研插件自动适配）
-  const localRoot = join(PROFILE_DIR, "node_modules", "@local");
+  // 1) 自研插件：动态扫描目录（不再硬编码名单，装/删自研插件自动适配）
+  // 2026-12-13：自研插件已改名到 @un10086（旧 @local 保留兼容）
+  let localRoot = join(PROFILE_DIR, "node_modules", "@un10086");
+  let localNs = "@un10086";
+  try { readdirSync(localRoot); } catch {
+    localRoot = join(PROFILE_DIR, "node_modules", "@local");
+    localNs = "@local";
+  }
   let localNames = [];
   try {
     localNames = readdirSync(localRoot, { withFileTypes: true })
@@ -850,11 +859,11 @@ function checkLocalTools() {
   } catch {
     // profile 清单读不到时跳过「未登记」检查
   }
-  const unregistered = localNames.filter((n) => !registered.has("@local/" + n));
+  const unregistered = localNames.filter((n) => !registered.has(localNs + "/" + n));
   if (localNames.length === 0) {
     out.push({ level: WARN, title: "本地工具：自研插件目录为空", detail: localRoot + " 下没有 @local 包", fix: "确认自研插件是否被卸载" });
   } else if (localMissing.length === 0) {
-    out.push({ level: OK, title: "本地工具：自研插件目录", detail: `${localNames.length} 个都在（${localNames.map((n) => "@local/" + n).join("、")}）` });
+    out.push({ level: OK, title: "本地工具：自研插件目录", detail: `${localNames.length} 个都在（${localNames.map((n) => localNs + "/" + n).join("、")}）` });
   } else {
     out.push({ level: WARN, title: "本地工具：自研插件目录缺 package.json", detail: localMissing.join("、"), fix: "检查 @local 下对应目录是否完整，或重新安装" });
   }
@@ -862,7 +871,7 @@ function checkLocalTools() {
     out.push({
       level: WARN,
       title: "自研插件未登记到 profile",
-      detail: unregistered.map((n) => "@local/" + n).join("、") + "（目录在但不在 profile 的 bundles/dependencies 里，DSH 不会加载）",
+      detail: unregistered.map((n) => localNs + "/" + n).join("、") + "（目录在但不在 profile 的 bundles/dependencies 里，DSH 不会加载）",
       fix: `plugin_manager install_bundle link:${WORKSPACE_DIR.replace(/\\/g, "/")}/<目录名> 重新登记`,
     });
   }
@@ -1824,6 +1833,82 @@ function brokenCount(checks) {
   return checks.filter((c) => c.level === FAIL || c.level === WARN).length;
 }
 
+/* 目录体积（字节+文件数）。只用于体积审计/死重量，不追求快——慢档 6 小时才跑一次。 */
+function dirSizeBytes(dir) {
+  let total = 0;
+  let files = 0;
+  const walk = (d) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) {
+        walk(p);
+      } else if (e.isFile()) {
+        try {
+          total += statSync(p).size;
+          files += 1;
+        } catch {
+          // 单个文件 stat 失败不影响总量
+        }
+      }
+    }
+  };
+  walk(dir);
+  return { total, files };
+}
+
+/* 插件存活抽查：devkit 下的插件日志超过 LIVENESS_STALE_DAYS 天没写入 → 那个插件可能没在跑。
+   2026-12-13 加：dsh-fail-guard 从 12-02 17:13 起日志零写入、实际没在跑，
+   health 只验 import 查不出「加载了但没运行」。判据：日志停写 ≠ 一定没跑
+   （有的插件本来就不写日志），所以报 WARN 让人查一眼，不报 FAIL。 */
+const LIVENESS_STALE_DAYS = 7;
+function checkPluginLiveness() {
+  const out = [];
+  const devkit = join(DSH_HOME, "devkit");
+  let ents = [];
+  try {
+    ents = readdirSync(devkit);
+  } catch {
+    return out;
+  }
+  const logs = ents.filter((n) => n.endsWith(".log"));
+  const stale = [];
+  for (const name of logs) {
+    let mtime;
+    try {
+      mtime = statSync(join(devkit, name)).mtimeMs;
+    } catch {
+      continue;
+    }
+    const days = (Date.now() - mtime) / 86400000;
+    if (days > LIVENESS_STALE_DAYS) {
+      stale.push({ name, days: days.toFixed(1), at: new Date(mtime).toISOString().slice(0, 10) });
+    }
+  }
+  if (stale.length) {
+    out.push({
+      level: WARN,
+      title: `插件日志长期未更新（${stale.length} 个）`,
+      detail: stale.map((s) => `${s.name}：最后写入 ${s.at}（${s.days} 天前）`).join("\n") + "\n日志停写通常意味着插件没在跑（也可能是它本来就不产生日志——查一眼它的 apply 是否生效）",
+      fix: "确认对应插件是否加载：env_doctor only=plugins / 看插件页状态；若确定不用了可从 bundles 摘掉",
+      key: "liveness:stale",
+    });
+  } else {
+    out.push({
+      level: OK,
+      title: "插件日志新鲜度",
+      detail: `${logs.length} 个日志文件，均在 ${LIVENESS_STALE_DAYS} 天内有写入`,
+      key: "liveness:ok",
+    });
+  }
+  return out;
+}
+
 /* ================================================================ */
 /* 8.6 插件风险扫描（只读，不改第三方源码）                           */
 /* ================================================================ */
@@ -2132,7 +2217,30 @@ async function checkInventory() {
     rows.push(`${p.name}@${p.version} [${tag}] ${state}${cover ? ` 巡检:${cover.join("+")}` : ""}`);
   }
 
-  return [
+  const deadweight = [];
+  try {
+    const pkg = readJson(PROFILE_PKG);
+    const deps = Object.keys(pkg?.dependencies || {});
+    const bundles = new Set((pkg?.dsh?.profile?.bundles || []).map((b) => String(b)));
+    for (const name of deps) {
+      if (bundles.has(name)) continue;
+      const dir = join(PROFILE_DIR, "node_modules", name);
+      const pkgExists = existsSync(dir);
+      const pkgBytes = pkgExists ? dirSizeBytes(dir) : { total: 0, files: 0 };
+      // 插件的运行时数据目录（如 dsh-ops 把 MSYS 工具链放在 ~/.dsh/dsh-ops）也要算，
+      // 否则只报包本体体积会把真正的死重量藏起来（2026-12-13 实测：包本体 134 MB，数据目录 1.17 GB）。
+      const dataDir = join(DSH_HOME, name.split("/").pop());
+      const dataBytes = existsSync(dataDir) ? dirSizeBytes(dataDir) : { total: 0, files: 0 };
+      const total = pkgBytes.total + dataBytes.total;
+      const files = pkgBytes.files + dataBytes.files;
+      if ((pkgExists || dataBytes.total > 0) && total >= 50 * 1024 * 1024) {
+        deadweight.push({ name, mb: (total / 1048576).toFixed(1), files, pkgMb: (pkgBytes.total / 1048576).toFixed(1), dataMb: (dataBytes.total / 1048576).toFixed(1) });
+      }
+    }
+  } catch {
+    // 读不到 profile package.json 不影响插件档案本身
+  }
+  const out = [
     {
       level: bad ? WARN : OK,
       title: `插件档案（${plugins.length} 个本地插件${bad ? `，${bad} 个异常` : "，全部就位"}）`,
@@ -2140,6 +2248,16 @@ async function checkInventory() {
       fix: null,
     },
   ];
+  if (deadweight.length) {
+    out.push({
+      level: INFO,
+      title: `死重量：${deadweight.length} 个装了但不加载的插件目录`,
+      detail: deadweight.map((d) => `${d.name}：${d.mb} MB（${d.files} 文件，包本体 ${d.pkgMb} MB + 运行时数据 ${d.dataMb} MB）—— 在 dependencies 但不在 bundles，当前不加载`).join("\n"),
+      fix: "确认不用了可卸载；等作者兼容版时先留着（如 dsh-ops）",
+      key: "inventory:deadweight",
+    });
+  }
+  return out;
 }
 
 /* ================================================================ */
@@ -2331,6 +2449,7 @@ function guardLightChecks(workspace) {
     ...checkDisk(),
     ...checkConfigDrift(),
     ...checkAutoLearn(),
+    ...checkPluginLiveness(),
   ];
 }
 
@@ -2385,6 +2504,8 @@ async function guardSlowTick(workspace) {
   try {
     const checks = [...checkTasks(), ...checkAutomation(), ...checkToolchain()];
     checks.push(...(await checkPlugins({ noNetwork: false })));
+    // 2026-12-13：把「能 import」推进到「在跑」——慢档每 6 小时做一次插件存活导入 + 死重量体积
+    checks.push(...(await checkPluginHealth()), ...checkPluginLiveness(), ...(await checkInventory()));
     absorbGuardChecks(checks, "slow");
   } catch (e) {
     logGuard(`[guard-slow-error] 慢档巡检失败：${briefError(e)}`);
@@ -2495,7 +2616,7 @@ export const apply = (ctx, config) => {
       if (only === "version") checks = checks.concat(checkModelVersions());
       if (only === "plugins") checks = checks.concat(await checkPlugins({ noNetwork }), checkPluginRisk());
       if (only === "automation") checks = checks.concat(checkAutomation());
-      if (only === "health") checks = checks.concat(await checkPluginHealth());
+      if (only === "health") checks = checks.concat(await checkPluginHealth(), checkPluginLiveness());
       if (only === "inventory") checks = checks.concat(await checkInventory());
       if (only === "ssot") checks = checks.concat(checkSsotAudit());
       if (deep) checks = checks.concat(checkDeep());
