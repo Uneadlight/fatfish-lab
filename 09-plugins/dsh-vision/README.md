@@ -6,8 +6,10 @@
 
 | 引擎 | 模型 | 什么时候用 |
 |---|---|---|
-| 智谱 GLM-4V（云端） | `glm-4v-flash`（默认） | 首选；要联网、要 API key、按次计费 |
+| 智谱 GLM 系列（云端） | `glm-4v-flash`（默认）→ 失败试 `glm-4.6v-flash` | 首选；要联网、要 API key；两档目前都免费 |
 | Ollama Qwen2.5-VL（本地） | `qwen2.5vl:3b`（默认） | 云端不可用时的兜底；离线、免费、但慢且精度低 |
+
+> 2026-12-25 起：客户端默认仍是响应稳定的 `glm-4v-flash`；只有它失败时才自动改试免费的 `glm-4.6v-flash`（128K 上下文，关闭思考模式）。同一天实测：`glm-4v-flash` 1.59s 答完；`glm-4.6v-flash` 3 次里 2 次 HTTP 429（免费高峰拥堵）、成功两次 20–26s，所以没把默认切过去。
 
 ## 安装
 
@@ -33,7 +35,7 @@ export ZHIPU_API_KEY=你的key           # Windows PowerShell: $env:ZHIPU_API_KE
 echo 你的key > ~/.dsh/dsh-vision-key.txt
 ```
 
-Key 在 <https://open.bigmodel.cn/> 控制台申请，`glm-4v-flash` 有免费额度。
+Key 在 <https://open.bigmodel.cn/> 控制台申请，`glm-4v-flash` 与 `glm-4.6v-flash` 目前均免费（以官方定价页为准）。
 
 **只用本地 Ollama**：不配 key 即可，`mode: "auto"` 会自动落到 Ollama。需要本机装了 Ollama 并拉过模型：
 
@@ -56,10 +58,12 @@ vision_describe(path, question?, mode?, noCache?)
 | `mode` | `auto`（默认，云端优先、失败兜底本地）/ `api`（只云端）/ `local`（只本地） |
 | `noCache` | `true` 跳过缓存重算。默认复用 7 天内同图同问题的结果 |
 
-返回 JSON：
+返回文本（第一行带实际使用的模型）：
 
-```json
-{ "ok": true, "data": { "engine": "zhipu", "model": "glm-4v-flash", "text": "……", "cached": false } }
+```text
+[截图.png | 640KB | 引擎: api(glm-4v-flash) | 耗时 1.6s]
+
+这张图里写的文字有……
 ```
 
 ## 什么时候用、什么时候别用
@@ -77,6 +81,7 @@ vision_describe(path, question?, mode?, noCache?)
 |---|---|---|
 | `ZHIPU_API_KEY` | — | 智谱 key（优先于文件） |
 | `DSH_VISION_ZHIPU_MODEL` | `glm-4v-flash` | 换云端模型 |
+| `DSH_VISION_ZHIPU_FALLBACK_MODEL` | `glm-4.6v-flash`（主模型若已是它则 `glm-4v-flash`） | 云端主模型失败后的备用模型；设空串关闭云端回退 |
 | `DSH_VISION_MODEL` | `qwen2.5vl:3b` | 换本地 Ollama 模型 |
 | `DSH_VISION_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama 地址 |
 | `DSH_VISION_OLLAMA_EXE` | `%LOCALAPPDATA%\Programs\Ollama\ollama.exe` | Ollama 可执行文件（服务没起来时自动拉起） |

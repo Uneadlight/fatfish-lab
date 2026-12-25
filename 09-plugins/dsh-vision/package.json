@@ -1,7 +1,7 @@
 {
   "name": "@un10086/dsh-vision",
-  "version": "0.2.3",
-  "description": "看图理解：智谱 GLM-4V 优先（快、旗舰质量），本地 Ollama Qwen2.5-VL 兜底（离线）。只数图标/认小字请用 read_image 直看，不必花一次 API。",
+  "version": "0.2.4",
+  "description": "看图理解：智谱 GLM-4V 优先（glm-4v-flash 快而稳，失败自动试免费 glm-4.6v-flash），本地 Ollama Qwen2.5-VL 兜底（离线）。只数图标/认小字请用 read_image 直看，不必花一次 API。",
   "license": "MIT",
   "author": "Uneadlight",
   "type": "module",
@@ -20,8 +20,13 @@
     "ocr",
     "multimodal",
     "glm-4v",
+    "glm-4.6v-flash",
     "ollama"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Uneadlight/fatfish-lab.git"
+  },
   "bugs": {
     "url": "https://github.com/Uneadlight/fatfish-lab/issues"
   },

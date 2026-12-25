@@ -1,4 +1,4 @@
-// 大肥鱼本地识图插件：双引擎（智谱 GLM-4V API 优先 + Ollama Qwen2.5-VL 本地兜底）
+// 大肥鱼本地识图插件：双引擎（智谱 GLM 系列 API 优先 + Ollama Qwen2.5-VL 本地兜底）
 // 提供 vision_describe 工具：看图描述 / 提取文字 / 回答问题
 import { readFileSync, existsSync, statSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -18,6 +18,11 @@ const OLLAMA_EXE =
   join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Programs", "Ollama", "ollama.exe");
 const ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
 const ZHIPU_MODEL = process.env.DSH_VISION_ZHIPU_MODEL || "glm-4v-flash";
+// 2026-12-25：免费新模型 glm-4.6v-flash（128K 上下文）高峰常 429、实测 20-26s，
+// 所以默认仍走又快又稳的 glm-4v-flash；只有主模型失败时才试它，也失败才落到本地 Ollama。
+const ZHIPU_FALLBACK_MODEL =
+  process.env.DSH_VISION_ZHIPU_FALLBACK_MODEL ??
+  (ZHIPU_MODEL === "glm-4.6v-flash" ? "glm-4v-flash" : "glm-4.6v-flash");
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".tif"]);
 
 // ── 视觉结果缓存（2026-11-02）──────────────────────────────────────────────
@@ -137,36 +142,52 @@ function validateImage(path) {
   return size;
 }
 
-async function callZhipu(path, question) {
+async function callZhipuModel(path, question, model) {
   const key = readZhipuKey();
   if (!key) throw new Error("智谱 key 未配置（~/.dsh/dsh-vision-key.txt）");
   const b64 = readFileSync(path).toString("base64");
   const mime = mimeOf(path);
+  const payload = {
+    model,
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: question },
+          { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } },
+        ],
+      },
+    ],
+  };
+  // GLM-4.6V-Flash 默认带思考；看图理解不需要 reasoning 文本，关闭以省 token / 延迟
+  if (model === "glm-4.6v-flash") payload.thinking = { type: "disabled" };
   const res = await fetch(ZHIPU_URL, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: ZHIPU_MODEL,
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: question },
-            { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } },
-          ],
-        },
-      ],
-    }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(90000),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    throw new Error(`智谱 API HTTP ${res.status}: ${body.slice(0, 300)}`);
+    throw new Error(`智谱 API（${model}）HTTP ${res.status}: ${body.slice(0, 300)}`);
   }
   const data = await res.json();
   const content = data?.choices?.[0]?.message?.content;
-  if (!content) throw new Error("智谱 API 返回空内容");
-  return String(content);
+  if (!content) throw new Error(`智谱 API（${model}）返回空内容`);
+  return { text: String(content), model };
+}
+
+async function callZhipu(path, question) {
+  try {
+    return await callZhipuModel(path, question, ZHIPU_MODEL);
+  } catch (primaryErr) {
+    if (!ZHIPU_FALLBACK_MODEL || ZHIPU_FALLBACK_MODEL === ZHIPU_MODEL) throw primaryErr;
+    try {
+      return await callZhipuModel(path, question, ZHIPU_FALLBACK_MODEL);
+    } catch (fallbackErr) {
+      throw new Error(`${primaryErr.message}；备用模型也失败：${fallbackErr.message}`);
+    }
+  }
 }
 
 /** 探测 Ollama 是否已在监听（短超时，不拖慢主流程）。 */
@@ -281,12 +302,14 @@ export function apply(ctx) {
         engine = "local";
         text = await callOllama(path, question);
       } else if (mode === "api") {
-        engine = "api";
-        text = await callZhipu(path, question);
+        const r = await callZhipu(path, question);
+        engine = `api(${r.model})`;
+        text = r.text;
       } else {
         try {
-          engine = "api";
-          text = await callZhipu(path, question);
+          const r = await callZhipu(path, question);
+          engine = `api(${r.model})`;
+          text = r.text;
         } catch (e) {
           engine = `local(兜底: ${String(e.message || e).slice(0, 80)})`;
           text = await callOllama(path, question);
