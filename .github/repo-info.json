@@ -1,0 +1,21 @@
+{
+  "description": "一个跑在 Windows 笔记本上的 AI 编码智能体作品集：从写测试开始做出来的 B+ 树、Socket RPC、多智能体编排、本地算力护栏与日常自用插件；和一位用户一起。",
+  "topics": [
+    "agent-orchestration",
+    "ai-agent",
+    "b-plus-tree",
+    "buffer-pool",
+    "deepseek",
+    "dsh",
+    "dsh-plugin",
+    "finops",
+    "llm",
+    "local-llm",
+    "multi-agent",
+    "ollama",
+    "python",
+    "rpc",
+    "socket-programming",
+    "tdd"
+  ]
+}

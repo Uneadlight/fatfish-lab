@@ -31,23 +31,24 @@ PROFILE_NM = Path(r'~/.dsh\profiles\desktop\node_modules')
 # 2026-11-13：env-doctor / vision / chat-background 三个已发布到 npm，包名改用 @un10086/ scope。
 SELF_BUILT = [
     '@un10086/dsh-env-doctor',
-    '@local/dsh-evolve',
+    '@un10086/dsh-evolve',
     '@un10086/dsh-vision',
-    '@local/dsh-workflow-skill',
-    '@local/dsh-worktree-tool',
+    '@un10086/dsh-workflow-skill',
+    '@un10086/dsh-worktree-tool',
+    '@un10086/dsh-mcp',
     # 2026-11-07 移除：open-design-mcp 已于 2026-11-05 卸载（MCP server 从没连上、0 使用），
     # 源码 D:\work\open-design-dsh-bundle 保留，要装回时加回来即可。
-    'dsh-memory',
-    'dsh-stickers',
+    '@un10086/dsh-memory',
+    '@un10086/dsh-stickers',
     '@un10086/dsh-chat-background',
     # 2026-11-05 加：env_doctor 抓到它源码 0.2.0 / profile 0.1.0——
     # v0.2 的「两个事件都挂 + 去重」从 11-03 写完就没落地过，因为它不在这个表里。
-    'dsh-self-guard',
+    '@un10086/dsh-self-guard',
     # 2026-11-07 加：它一直装着、有源码，但不在表里 → lab deploy 从没同步过它。
     # 判定在装的依据：dsh-*/ 有 package.json 且 profile/node_modules 下有同名目录。
-    'dsh-session-delete',
+    '@un10086/dsh-session-delete',
     # 2026-12-01 加：输入框「+」号菜单的指令库（自己写的客户端插件，源码在 D:\work\dsh-composer-actions）。
-    'dsh-composer-actions',
+    '@un10086/dsh-composer-actions',
 ]
 
 # 不同步的东西：体积大 + 不影响运行

@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.6.26（2026-12-17）注入减重：长条目默认降为一行索引
+
+- 起因：用户问「每轮系统提示里的一大堆记忆，是不是说明没做精简、能不能优化」；实测每轮静态记忆约 107K 字符（identity 26,201 + assets 5,281 + memory 注入 75,605），虽在 320,000 预算内（约 33%）但长摘要信噪比低。用户 m02161 批准按三档减重。
+- 改法：① `lib/index.js` 新增 `LONG_DIGEST_ENABLED = process.env.DSH_MEMORY_LONG_DIGEST === "1"`；默认 `longEntries` 不再走 150 字截断摘要（`fmtDigestLong`），全部降为一行索引（结论式标题 + id），尾部统计同步为 `demotedLong`；`DSH_MEMORY_LONG_DIGEST=1` 可回滚旧行为。horizon=short、≤400 字硬规则全文、pinned/竞争位与预算口径不变。② `identity.md` 26,201→11,004 字符（语言硬闸、A 层 14 条只留判据、去掉重复实例；长条款细节在 SKILL.md/记忆里）、`assets.md` 5,281→3,124 字符（表只留索引）；原文备份 `D:\work\备份\inject-opt-20261217\`。③ `iterate/measure-injection.mjs` 对齐：missing 判据接受「全文前 60 字 或 索引标题+id」；④ 新增 `iterate/test-injection-lite.mjs` 回归。
+- 实测（`node dsh-memory/iterate/measure-injection.mjs`）：memory 注入 75,605→**64,871 字符（-10,734，-14.2%）**；长条目摘要 113→**0**，113 条降一行索引（索引行本身约 +6.5K 抵消一部分）；全文 39 条、4/5 覆盖 322/322、其余索引 363/363、候选露头 0 条缺失；回滚模式输出与旧版一致 75,605。三块静态合计 107,087→**78,999 字符（-28,088，-26.2%）**，约占 320,000 预算 24.7%。
+- 生效条件：dsh-memory 是 link: 的 host 源码，**重启 DSH 后才生效**；记忆全文经 `memory_search` / `lab recall` 仍可检索。
+- 边界：旧 `iterate/test-injection*.mjs`、`test-memory-tiers.mjs` 的部分断言在 `DSH_MEMORY_LONG_DIGEST=1` 旧模式下同样失败（v0.6.0/v0.6.16 后未同步的存量过期测试），不是本次回归；新增的 test-injection-lite 覆盖本次行为，`lab test` 看主套件。
+
+## v0.6.25（2026-12-14）注入预算翻倍 160,000 → 320,000
+
+- 用户 m09082：「这个要不再翻倍一下吧？……其他相对应的都翻倍一下，按你的想法来就好。要留有余地，留得多一点。」
+- 改法：`CHAR_BUDGET` 默认 160000 → **320000**（`DSH_MEMORY_CHAR_BUDGET` 仍可覆盖，短会话 6000 不变）；env_doctor 的 `LIMIT_FIVE_CHARS`/`LIMIT_FIVES`/`LIMIT_COUNT`/`LIMIT_CHARS`/`LIMIT_INJECT_EST` 与 `自进化/mem-maintain.py` 的 `BUDGET`/`LINES` 同步 ×2。
+- 判据：翻了上限不等于要求把内容填满——当前注入 ~74K / 160K（46%），翻倍后余量更大；真到要新增大量记忆时才用得上。
+
 ## v0.6.24（2026-12-03）记忆来源 source：决定「该信谁」
 
 **为什么加**：用户 m21446 指出——记忆库已经做了「存多少」的分层（5/5 全文、4/5 索引、

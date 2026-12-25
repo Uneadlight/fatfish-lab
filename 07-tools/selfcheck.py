@@ -214,6 +214,9 @@ def check_paths() -> list[dict]:
                     continue
                 seen.add(p)
                 if not Path(p).exists():
+                    _dr = Path(p).drive
+                    if _dr and not Path(_dr + chr(92)).exists():
+                        continue  # 卷不在线（如 U 盘未插）：不算文档漂移
                     bad.append({
                         'kind': '路径不存在',
                         'claim': f'`{p}`',
@@ -306,6 +309,9 @@ def check_cross_docs() -> list[dict]:
         if not text:
             continue
         for i, line in enumerate(text.splitlines(), 1):
+            m_drive = re.search('[A-Za-z]:', line)
+            if m_drive and not Path(m_drive.group(0)[0] + ':' + chr(92)).exists():
+                continue  # 行内引用的是离线卷上的路径（如 U 盘未插），不算断了
             for m in re.finditer(r'`?([\u4e00-\u9fa5\w\-]+\.md)`?', line):
                 name = m.group(1)
                 if name.startswith('http'):
@@ -613,6 +619,7 @@ INDIRECT_ASSETS = {
     # 2026-11-07 第 11 组首次跑出的 16 个，逐个归因（不归因就不许加进来）
     'git_commit': 'lab commit 的实现（cmd_commit 内部调它）',
     'ocr_run': 'lab ocr 的实现（转发给 ocr-venv312）',
+    'see_run': 'lab see 的实现（转发给 ocr-venv312 的 RapidOCR）',
     'read_session': 'lab sessions 的实现',
     'read_docx': '一次性读取工具，没有独立场景（ops_read_files 已覆盖常规文本）',
     'config_backup': 'lab config 备份动作的实现',

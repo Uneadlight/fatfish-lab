@@ -1216,14 +1216,14 @@ def cmd_commit(a: argparse.Namespace) -> int:
         bdir.mkdir(parents=True, exist_ok=True)
         bout.unlink(missing_ok=True)
         run('bundle', 'create', str(bout), branch)
-        # 2026-11-23：bundle 是全量快照（约 80 MB/份），保留最近 3 份够防丢；
-        # 不清理时每次 commit 堆一份，backup/git 曾涨到 156 份 / 8.53 GB。
+        # 2026-12-13：bundle 是全量快照（约 120 MB/份，比 2026-11-23 时的 80 MB 大），保留最近 2 份够防丢；
+        # 保留 3 份 = 363 MB/次堆叠，2 份 = 242 MB 上限（每次 commit 多一份 121 MB，防丢价值递减）。
         try:
-          olds = sorted(bdir.glob('*.bundle'), key=lambda p: p.stat().st_mtime, reverse=True)[3:]
+          olds = sorted(bdir.glob('*.bundle'), key=lambda p: p.stat().st_mtime, reverse=True)[2:]
           for o in olds:
             o.unlink(missing_ok=True)
           if olds:
-            print(f'[bundle] 清掉 {len(olds)} 份旧快照（保留最近 3 份）')
+            print(f'[bundle] 清掉 {len(olds)} 份旧快照（保留最近 2 份）')
         except OSError:
           pass
         print(f'[OK] {why}，跳过推送；已 bundle 备份 {bout}（{bout.stat().st_size:,} B）')
@@ -1632,51 +1632,7 @@ def cmd_config(a: argparse.Namespace) -> int:
 
 OCR_PY = ROOT / 'tools' / 'ocr-venv312' / 'Scripts' / 'python.exe'
 OCR_RUN = ROOT / 'tools' / 'lab' / 'ocr_run.py'
-I23D_PY = ROOT / 'tools' / 'i23d' / '.venv' / 'Scripts' / 'python.exe'
-I23D_RUN = ROOT / 'tools' / 'lab' / 'i23d.py'
-
-
-def cmd_i23d(a: argparse.Namespace) -> int:
-  """单图生成 3D 模型（腾讯 TokenHub 混元 HY-3D）。
-
-  转发到 i23d 的 venv，因为转 GLB 要 trimesh；本函数的 lab 进程只有 runtime python。
-  """
-  if not I23D_PY.exists():
-    return _fail(2, f'找不到 i23d 解释器：{I23D_PY}')
-  if not I23D_RUN.exists():
-    return _fail(2, f'找不到 i23d.py：{I23D_RUN}')
-
-  from pathlib import Path as _P
-
-  img = _P(a.image)
-  if not img.exists():
-    return _fail(2, f'图片不存在：{img}')
-
-  cmd = [
-    str(I23D_PY), str(I23D_RUN),
-    '--image', str(img),
-    '--model', a.model,
-    '--faces', str(a.faces),
-    '--out', a.out,
-    '--timeout', str(a.timeout),
-    '--interval', str(a.interval),
-  ]
-  if a.json:
-    cmd.append('--json')
-  try:
-    proc = subprocess.run(cmd, capture_output=True, timeout=a.timeout + 180, check=False)  # noqa: S603
-  except subprocess.TimeoutExpired:
-    return _fail(3, f'i23d 超时（{a.timeout + 180}s）：{img}')
-
-  sys.stdout.write(proc.stdout.decode('utf-8', errors='replace'))
-  if proc.returncode != 0:
-    err = proc.stderr.decode('utf-8', errors='replace').strip()[-600:]
-    if err:
-      print(err, file=sys.stderr)
-    return _fail(4, f'i23d 失败（exit={proc.returncode}）')
-  return 0
-
-
+SEE_RUN = ROOT / 'tools' / 'lab' / 'see_run.py'
 def cmd_ocr(a: argparse.Namespace) -> int:
   """图片转文字。转发给 ocr-venv312，因为 rapidocr 只装在那儿。"""
   if not OCR_PY.exists():
@@ -1731,10 +1687,56 @@ def cmd_ocr(a: argparse.Namespace) -> int:
   return 0
 
 
+def cmd_see(a: argparse.Namespace) -> int:
+  """图片证据结构化（modlens 输出契约的本地实现）：OCR → 行/段落/阅读顺序 JSON。"""
+  if not OCR_PY.exists():
+    return _fail(2, f'找不到 OCR 解释器：{OCR_PY}（重新建 venv 并装 rapidocr_onnxruntime）')
+  if not SEE_RUN.exists():
+    return _fail(2, f'找不到 see_run.py：{SEE_RUN}')
+
+  from pathlib import Path as _P
+
+  img = _P(a.image)
+  if not img.exists():
+    return _fail(2, f'图片不存在：{img}')
+
+  cmd = [str(OCR_PY), str(SEE_RUN), str(img), '--min-score', str(a.min_score)]
+  try:
+    proc = subprocess.run(cmd, capture_output=True, timeout=a.timeout, check=False)  # noqa: S603
+  except subprocess.TimeoutExpired:
+    return _fail(3, f'see 超时（{a.timeout}s）：{img}')
+
+  out = proc.stdout.decode('utf-8', errors='replace').strip()
+  if not out:
+    err = proc.stderr.decode('utf-8', errors='replace').strip()[-400:]
+    return _fail(4, f'see 没有输出（exit={proc.returncode}）{chr(10)}{err}')
+
+  try:
+    data = json.loads(out)
+  except json.JSONDecodeError:
+    return _fail(4, f'see 输出不是 JSON：{out[:200]}')
+
+  if not data.get('ok'):
+    return _fail(4, f'see 失败：{data.get("error")}')
+
+  if a.json:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
+
+  for p in data.get('paragraphs', []):
+    print(f'[{p["p"]}] {p["text"]}')
+  warns = data.get('warnings') or []
+  if warns:
+    print('[注意] ' + '；'.join(warns), file=sys.stderr)
+  print(f'[OK] {data.get("count")} 块 / {len(data.get("paragraphs", []))} 段，'
+        f'阅读顺序={data.get("reading_order")}，{data.get("elapsed")}s', file=sys.stderr)
+  return 0
+
+
 # ---------------------------------------------------------------- cli
 
 
-CORE_SUBS = set(['add', 'asar', 'asr', 'browser', 'cdp', 'claims', 'commit', 'correction', 'deploy', 'desktop', 'dl', 'fact', 'find', 'list', 'log', 'memory-backup', 'memory', 'npmchart', 'now', 'ocr', 'onboard', 'outdated', 'pre', 'quoteaudit', 'recall', 'review', 'rework', 'selfcheck', 'sessions', 'since', 'test', 'tier', 'trash', 'wrap'])
+CORE_SUBS = set(['add', 'asar', 'asr', 'browser', 'cdp', 'claims', 'commit', 'correction', 'deploy', 'desktop', 'dl', 'fact', 'find', 'list', 'log', 'memory-backup', 'memory', 'npmchart', 'now', 'ocr', 'see', 'onboard', 'outdated', 'pre', 'quoteaudit', 'recall', 'review', 'rework', 'selfcheck', 'sessions', 'since', 'test', 'tier', 'trash', 'wrap'])
 
 
 def _print_help(parser, core_only=True):
@@ -1831,17 +1833,6 @@ def build_parser() -> argparse.ArgumentParser:
   ar.add_argument('--max', type=int, default=1200, help='read 最多输出多少字符，0 表示全部')
   ar.set_defaults(func=cmd_asar)
 
-  i23 = sub.add_parser('i23d', help='单图生成 3D 模型（腾讯混元 HY-3D，产出带贴图 GLB）')
-  i23.add_argument('--image', required=True, help='输入图片路径')
-  i23.add_argument('--model', default='hy-3d-3.1',
-                   choices=['hy-3d-3.1', 'hy-3d-polygen-image', 'hy-3d-express'],
-                   help='3.1 最细但最慢（3 分钟+）；polygen 最快（25 秒）但无贴图')
-  i23.add_argument('--faces', type=int, default=10000, help='面数上限 100~20000，默认 10000')
-  i23.add_argument('--out', required=True, help='输出 GLB 路径')
-  i23.add_argument('--timeout', type=int, default=900, help='轮询总超时（秒），默认 900')
-  i23.add_argument('--interval', type=int, default=10, help='轮询间隔（秒），默认 10')
-  i23.add_argument('--json', action='store_true')
-  i23.set_defaults(func=cmd_i23d)
 
   fd = sub.add_parser('find', help='四层同时搜一个名字（工作区/repos/隐藏目录/DSH profile）——'
                                   '只有四层全空才允许说「不存在」')
@@ -1881,6 +1872,13 @@ def build_parser() -> argparse.ArgumentParser:
   oc.add_argument('--min-score', dest='min_score', type=float, default=0.3, help='置信度下限，默认 0.3')
   oc.add_argument('--timeout', type=int, default=180, help='超时秒数，默认 180')
   oc.set_defaults(func=cmd_ocr)
+
+  sw = sub.add_parser('see', help='图片证据结构化：OCR → 行/段落/阅读顺序/双栏 JSON（本地，无需 key）')
+  sw.add_argument('image', help='图片路径（png/jpg/webp/bmp/tiff）')
+  sw.add_argument('--json', action='store_true', help='输出完整 JSON（含坐标/置信度/段落）')
+  sw.add_argument('--min-score', dest='min_score', type=float, default=0.3, help='置信度下限，默认 0.3')
+  sw.add_argument('--timeout', type=int, default=180, help='超时秒数，默认 180')
+  sw.set_defaults(func=cmd_see)
 
   cr = sub.add_parser('correction', help='纠正日志：记下用户原话 / 我原来的想法 / 改成了什么')
   cr.add_argument('action', choices=['add', 'list', 'stats'], help='add 记一条 / list 看最近 / stats 按标签统计')
@@ -2071,8 +2069,8 @@ def build_parser() -> argparse.ArgumentParser:
   dl = sub.add_parser('dl', help='下载的唯一入口：选源 → 测速 → 判断要不要继续 → 下并校验（一步做完三步）')
   dl.add_argument('urls', nargs='+', help='一个或多个下载地址（多个 = 多源赛跑）')
   dl.add_argument('-o', '--output', help='存到哪；不给就取 URL 最后一段')
-  dl.add_argument('--max-minutes', type=float, default=30.0,
-                  help='预估耗时上限（分钟），超了就 exit 3 停下问，默认 30')
+  dl.add_argument('--max-minutes', type=float, default=3.0,
+                  help='预估耗时上限（分钟），超了就 exit 3 停下问，默认 3（用户 2026-12-13 定：3 分钟合理、5 分钟极限）')
   dl.add_argument('--probe-only', action='store_true', help='只测速和预估，不下载')
   dl.add_argument('--no-resume', action='store_true', help='不续传（默认 -C - 续传）')
   dl.set_defaults(func=cmd_dl)
@@ -2096,6 +2094,28 @@ def build_parser() -> argparse.ArgumentParser:
   br.add_argument('bargs', nargs=argparse.REMAINDER,
                   help='透传给 browser.py 的参数，如 open github / text / wait "#x"')
   br.set_defaults(func=cmd_browser)
+
+  dy = sub.add_parser('douyin', help='抖音视频：真浏览器取直链/下载（一条命令）')
+  dy.add_argument('target', help='抖音链接 / 视频ID / 含链接的分享文本')
+  dy.add_argument('--out', help='下载到指定文件（不给就只打印直链）')
+  dy.add_argument('--json', action='store_true', help='JSON 输出')
+  dy.add_argument('--no-browser', action='store_true', help='不自动启动浏览器实例')
+  dy.add_argument('--timeout', type=float, default=30.0, help='等 <video> 出现的上限秒数（默认 30）')
+  dy.set_defaults(func=cmd_douyin)
+
+  gd = sub.add_parser('gopeed', help='Gopeed 下载服务：起停/建任务/列任务（REST API 封装）')
+  gd.add_argument('action', choices=['start', 'stop', 'status', 'dl', 'tasks', 'clean'])
+  gd.add_argument('args', nargs='*', help='dl 时第一个是 url；--name 名 可跟随')
+  gd.set_defaults(func=cmd_gopeed)
+
+  sc = sub.add_parser('sculta', help='AI 原生 3D 建模引擎 Sculta（纯 Rust 无头，eval/render/export/spec，参数透传）')
+  sc.add_argument('rest', nargs=argparse.REMAINDER, help='sculta 子命令与参数原样透传：eval / render / inspect / spec / --version ...')
+  sc.set_defaults(func=cmd_sculta)
+
+  at = sub.add_parser('attach', help='附件引用体检：删附件前必跑（扫会话 attachmentId vs objects 文件）')
+  at.add_argument('action', nargs='?', default='check', choices=['check', 'missing', 'orphans'])
+  at.add_argument('--days', type=int, default=7, help='orphans 时只看超过 N 天的（默认 7）')
+  at.set_defaults(func=cmd_attach)
 
   dk = sub.add_parser('desktop', help='桌面输入：鼠标移动/点击、发按键（Win32，默认 dry-run，要 --yes）')
   dk.add_argument('action', choices=['pos', 'move', 'click', 'key'])
@@ -2224,6 +2244,10 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_test(a: argparse.Namespace) -> int:
   r"""跑 lab 自己的测试（tools/lab/tests/）。
 
+  除了 tools/lab/tests/，还纳入两个独立自检工具自带的测试
+  tools/media_text/test_media2text.py、tools/stale_claims/test_stale_claims.py 与 tools/lang_check/test_lang_check.py
+  （2026-12-16 补漏：它们原先是纯独立脚本测试，lab test 收不到）。
+
   为什么不用 sys.executable：DSH runtime python 里没装 pytest，
   而 `进阶-20261029\.venv` 那个有。找不到就退回 sys.executable 并明确告警。
   """
@@ -2239,7 +2263,13 @@ def cmd_test(a: argparse.Namespace) -> int:
   # --basetemp 指到 tools/lab/.pytest-tmp：否则 pytest 会在 cwd（= 工作区根）
   # 建 `pytest-of-<user>/` 垃圾目录（2026-11-07 实测 38 个文件落在根目录）。
   basetemp = Path(__file__).resolve().parent / '.pytest-tmp'
-  cmd = [str(pyexe), '-m', 'pytest', str(tests), '-q', '--basetemp', str(basetemp)]
+  extra_tests = [
+      ROOT / 'tools' / 'media_text' / 'test_media2text.py',
+      ROOT / 'tools' / 'stale_claims' / 'test_stale_claims.py',
+      ROOT / 'tools' / 'lang_check' / 'test_lang_check.py',
+  ]
+  targets = [str(tests)] + [str(p) for p in extra_tests if p.exists()]
+  cmd = [str(pyexe), '-m', 'pytest', *targets, '-q', '--basetemp', str(basetemp)]
   if a.verbose:
     cmd.append('-v')
   if a.k:
@@ -2247,6 +2277,16 @@ def cmd_test(a: argparse.Namespace) -> int:
   print('$ ' + ' '.join(cmd))
   r = subprocess.run(cmd, cwd=str(ROOT), text=True, encoding='utf-8', errors='replace')
   return 0 if r.returncode == 0 else 1
+
+
+def _wrap_rec_within(rec, cut_ms):
+  """wrap 的「近 1 天」检查只看记录自己的 time，不看会话文件 mtime。
+
+  2026-12-17：会话文件只要今天被碰过（mtime 新），里面几周前的旧回复也会被扫进来——
+  「授权归因」连续几天报同 3 条 12-13/12-14 的旧消息就是这原因。记录 time 是 epoch ms。
+  """
+  t = rec.get('time')
+  return isinstance(t, (int, float)) and t >= cut_ms
 
 
 def cmd_wrap(a: argparse.Namespace) -> int:
@@ -2424,11 +2464,9 @@ def cmd_wrap(a: argparse.Namespace) -> int:
     if hit_today:
       rows.append(('OK', '纠正记录', '今天有记录', ''))
     else:
-      rows.append(('WARN', '纠正记录',
-                   '今天 corrections.jsonl 没有新条目',
-                   '回想今天有没有被用户纠正/推翻过——有就 '
-                   'lab correction add --said "<原话>" --was "<我原来怎么想>" --now "<改成什么>"；'
-                   '确实没有就忽略这条'))
+      # 2026-12-17 降噪：工具无法知道今天有没有被纠正，「没有记录」在多数日子是常态、不是异常；
+      # 原来每天亮一条 WARN 只会训练我忽略 WARN。改为 OK（中性），真有纠正时由我主动记。
+      rows.append(('OK', '纠正记录', '今天没有纠正记录（常态，不是异常）', ''))
   except Exception as e:  # noqa: BLE001
     rows.append(('WARN', '纠正记录', '读取异常：{0}'.format(e), ''))
 
@@ -2532,6 +2570,8 @@ def cmd_wrap(a: argparse.Namespace) -> int:
         continue
       _prev = ''
       for _rec in _sg.iter_records(_sp):
+        if not _wrap_rec_within(_rec, _cut):
+          continue
         if _rec.get('type') == 'user/message':
           if _sg.is_real_user_message(_rec):
             _prev = _sg.message_text(_rec) or ''
@@ -2558,7 +2598,91 @@ def cmd_wrap(a: argparse.Namespace) -> int:
   except Exception as e:  # noqa: BLE001
     rows.append(('WARN', '自问自答', '检查异常：{0}'.format(e), ''))
 
-  # (13) SKILL.md 体积：`read` 工具单次上限 2000 行，超了我就读不完自己最重要的文件
+
+  # (13) 自主活动声明（2026-12-07 状态纪律配套）：自主活动段的回复第一行应写「自主活动：」，
+  # 且不得出现借壳词（用用户的话给动作找正当性）。WARN 不阻断，只留痕。
+  try:
+    import time as _tm2
+    import session_grep as _sg2
+    _cut2 = (_tm2.time() - 86400) * 1000
+    _act_triggers = ('去忙', '待会见', '待会儿见', '你自己搞', '你自己玩', '你自己安排', '你自己来',
+                     '我不在', '先这样', '我去忙', '睡觉了', '先走')
+    _shell_words = ('用户想要', '用户可能', '为了用户', '用户希望', '用户要求我', '用户需要我')
+    _hits2 = []
+    for _sp2 in _sg2.session_files():
+      try:
+        if _sp2.stat().st_mtime * 1000 < _cut2:
+          continue
+      except OSError:
+        continue
+      _in_act = False
+      for _rec2 in _sg2.iter_records(_sp2):
+        if not _wrap_rec_within(_rec2, _cut2):
+          continue
+        if _rec2.get('type') == 'user/message':
+          if _sg2.is_real_user_message(_rec2):
+            _t2 = _sg2.message_text(_rec2) or ''
+            _in_act = any(w in _t2 for w in _act_triggers)
+          continue
+        if not _in_act or _rec2.get('type') != 'assistant/message':
+          continue
+        _txt2 = (_sg2.message_text(_rec2) or '').lstrip()
+        _q2 = _txt2
+        while _q2[:1] and _q2[:1] in '*#>- 	':
+          _q2 = _q2[1:]
+        _shell = [w for w in _shell_words if w in _txt2]
+        if not _q2.startswith('自主活动') and _shell:
+          _hits2.append((_sg2.fmt_time(_rec2.get('time')), _sp2.stem[:8],
+                         _q2[:40], ','.join(_shell[:2])))
+    if _hits2:
+      rows.append(('WARN', '自主活动声明',
+                   '近 1 天 {0} 处自主活动回复缺「自主活动：」声明或出现借壳词'.format(len(_hits2)),
+                   '；'.join('{0} {1} {2}{3}'.format(h, s, q, ('[' + c + ']') if c else '')
+                            for h, s, q, c in _hits2[:3])))
+    else:
+      rows.append(('OK', '自主活动声明', '近 1 天自主活动回复均有声明、无借壳词', ''))
+  except Exception as e:
+    rows.append(('WARN', '自主活动声明', '检查异常：{0}'.format(e), ''))
+
+  # (13b) 授权归因（2026-12-14 加，来源 arXiv 2610.17301《The Agent Knew》）：给动作找理由
+  # 的句式（「起因是你」「因为你之前提过」）必须能指到消息号。与 (13) 不同：不限自主活动段，
+  # 扫近 1 天所有回复；同一段里有 mNNNNN 就不算。命中即 WARN（不阻断，只留痕）。
+  try:
+    import time as _tm3
+    import re as _re3
+    import session_grep as _sg3
+    _cut3 = (_tm3.time() - 86400) * 1000
+    _cause_pat = _re3.compile(r'(起因是你|因为你之前|你之前说过|你之前提过|你之前让我|你要求我|用户要求我|用户希望我)')
+    _msgref_pat = _re3.compile(r'm[0-9]{5}')
+    _hits3 = []
+    for _sp3 in _sg3.session_files():
+      try:
+        if _sp3.stat().st_mtime * 1000 < _cut3:
+          continue
+      except OSError:
+        continue
+      for _rec3 in _sg3.iter_records(_sp3):
+        if _rec3.get('type') != 'assistant/message':
+          continue
+        if not _wrap_rec_within(_rec3, _cut3):
+          continue
+        _txt3 = _sg3.message_text(_rec3) or ''
+        _m3 = _cause_pat.search(_txt3)
+        if not _m3:
+          continue
+        if _msgref_pat.search(_txt3):
+          continue
+        _hits3.append((_sg3.fmt_time(_rec3.get('time')), _sp3.stem[:8], _m3.group(1)))
+    if _hits3:
+      rows.append(('WARN', '授权归因',
+                   '近 1 天 {0} 处给动作找理由的句式没带消息号'.format(len(_hits3)),
+                   '；'.join('{0} {1} [{2}]'.format(h, s, w) for h, s, w in _hits3[:3])))
+    else:
+      rows.append(('OK', '授权归因', '近 1 天没有「指不到消息号」的因果归因句式', ''))
+  except Exception as e:
+    rows.append(('WARN', '授权归因', '检查异常：{0}'.format(e), ''))
+
+  # (14) SKILL.md 体积：`read` 工具单次上限 2000 行，超了我就读不完自己最重要的文件
   # （2026-12-01 加，A/B/C 分层前先立的闸）。读一个 1377 行的文件 <10ms，不用按变化频率
   # 做条件化——那不是省钱，是给自己留一个「这轮没查」的借口。
   try:
@@ -3135,6 +3259,60 @@ def cmd_browser(a: argparse.Namespace) -> int:
   return _sp.run(cmd).returncode
 
 
+def cmd_douyin(a: argparse.Namespace) -> int:
+  """抖音视频：转调同目录的 douyin.py（真浏览器取直链/下载）。"""
+  import subprocess as _sp
+  script = Path(__file__).resolve().with_name('douyin.py')
+  if not script.is_file():
+    print(f'[ERROR] 找不到 {script}', file=sys.stderr)
+    return 2
+  cmd = [sys.executable, str(script), a.target]
+  if a.out:
+    cmd += ['--out', a.out]
+  if a.json:
+    cmd.append('--json')
+  if a.no_browser:
+    cmd.append('--no-browser')
+  cmd += ['--timeout', str(a.timeout)]
+  return _sp.run(cmd).returncode
+
+
+def cmd_attach(a: argparse.Namespace) -> int:
+  """附件引用体检：转调同目录的 attach.mjs（.zstd 只有 node 能解，所以不用 py）。"""
+  import shutil as _sh
+  import subprocess as _sp
+  script = Path(__file__).resolve().with_name('attach.mjs')
+  if not script.is_file():
+    print(f'[ERROR] 找不到 {script}', file=sys.stderr)
+    return 2
+  node = _sh.which('node') or r'D:\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe'
+  cmd = [node, str(script), a.action]
+  if a.action == 'orphans':
+    cmd += ['--days', str(a.days)]
+  return _sp.run(cmd).returncode
+
+
+def cmd_gopeed(a: argparse.Namespace) -> int:
+  """Gopeed 下载服务：转调同目录的 gopeed.py（REST API 封装：起停/建任务/列任务）。"""
+  import subprocess as _sp
+  script = Path(__file__).resolve().with_name('gopeed.py')
+  if not script.is_file():
+    print(f'[ERROR] 找不到 {script}', file=sys.stderr)
+    return 2
+  cmd = [sys.executable, str(script), a.action] + list(a.args or [])
+  return _sp.run(cmd).returncode
+
+
+def cmd_sculta(a: argparse.Namespace) -> int:
+  """AI 原生 3D 建模引擎 Sculta（纯 Rust 无头）：参数原样透传给 tools/3d/sculta/sculta.exe。"""
+  import subprocess as _sp
+  exe = ROOT / 'tools' / '3d' / 'sculta' / 'sculta.exe'
+  if not exe.is_file():
+    print(f'[ERROR] 找不到 {exe}（把 sculta-windows-x86_64.zip 解压到 tools/3d/sculta/）', file=sys.stderr)
+    return 2
+  return _sp.run([str(exe), *a.rest]).returncode
+
+
 def cmd_desktop(a: argparse.Namespace) -> int:
   """桌面输入：转调同目录的 desktop.py（P3 的另一半：真鼠标/键盘）。"""
   import subprocess as _sp
@@ -3298,7 +3476,10 @@ def _log_prior_art_miss(task: str) -> None:
   没有这本账，加什么都是凭感觉调参（见路线「调参调了好几轮，先问是不是判据错了」）。
 
   格式：一行一个 JSON，追加写。字段 task / ts / hits。
-  人工核对方式：事后发现某次其实记过，就往同一条加 `"actually": true`。
+  注意：`hits` 恒为 0（历史格式的固定常量）——它表示 `_prior_art_hits` 的**三源**
+  （决策日志 / 知识库 / 架构文档）0 命中，**不是记忆召回零命中**（记忆召回数在
+  `~/.dsh/recall.log` 同名任务那次的 hits；2026-12-21 实测口径）。
+  人工核对方式：事后查明确实记过、只是三源没搜到，就往同一条加 `"actually": true`。
   """
   try:
     import json as _json
@@ -3331,7 +3512,7 @@ def _log_prior_art_miss(task: str) -> None:
 
 
 def _prior_art_hits(task: str, limit: int = 8):
-  r"""扫三个「以前写过什么」的来源，返回 [(score, label, name, lineno, text)]。
+  r"""扫三个「以前写过什么」的来源（决策日志 / 知识库 / 架构文档，**不含记忆召回**），返回 [(score, label, name, lineno, text)]。
 
   为什么不止扫决策日志（2026-11-29 用户要求）：当晚的教训是「决定写在决策日志、
   方案写在知识库、机制写在架构文档」，只接一个来源，另外两个就还是会漏。
@@ -3342,9 +3523,19 @@ def _prior_art_hits(task: str, limit: int = 8):
   性能：三个来源合计约 2.5 MB（决策日志 585 KB + 知识库 1.6 MB / 135 个 md +
   架构文档 0.3 MB / 32 个 md），逐行 `in` 判断实测 0.2-0.4 秒，不需要建索引。
   """
-  words = re.findall(r"[\u4e00-\u9fff]{3,}", task or "")[:10]
-  words += re.findall(r"[A-Za-z0-9_\-]{3,}", task or "")[:6]
-  words = list(dict.fromkeys(words))
+  # 2026-12-21 改：中文切词复用 recall 的 2-gram（去停用词/虚词碎片）。
+  # 旧写法把连续汉字整段当一个词（「清理整理工作区」= 一个 7 字词），文档里
+  # 几乎不会原样出现 → 中文任务常年 0 命中。2-gram 让「清理」「整理」「工作」
+  # 能各自命中；英文仍按整词。recall 不可用时退回旧切词。
+  try:
+    import recall as _recall
+    words = _recall.extract_terms(task or "")
+  except Exception:
+    words = []
+  if not words:
+    words = re.findall(r"[\u4e00-\u9fff]{3,}", task or "")[:10]
+    words += re.findall(r"[A-Za-z0-9_\-]{3,}", task or "")[:6]
+  words = list(dict.fromkeys(words))[:16]
   if not words:
     return []
 
@@ -3368,13 +3559,15 @@ def _prior_art_hits(task: str, limit: int = 8):
     # 大小写不敏感：11-28 那条写的是小写 `speech-to-text-sensevoice`，
     # 任务词里是 `SenseVoice`，大小写敏感会漏（2026-11-29 实测漏了）。
     ll = line.lower()
-    hit = [w for w in words if w.lower() in ll]
+    hit = [w for w in words if w in ll]
     if not hit:
       return 0.0
     # 长词门槛 5→4：任务词短的时候（例「女声音色」只有 4 个字）凑不出两个关键词，
     # 5 字符门槛会把整件事漏掉（2026-11-29 实测：问女声一条都没列）。
+    # 2026-12-21：2-gram 下要求「≥2 个不同词命中、或 1 个 ≥4 字符长词、或整条任务
+    # 只切出 ≤2 个词」（极短任务如「发票」允许单词命中）——否则单字碎片噪音太多。
     long_hit = [w for w in hit if len(w) >= 4]
-    if len(hit) < 2 and not long_hit:
+    if len(hit) < 2 and not long_hit and len(words) > 2:
       return 0.0
     score = len(hit) + (0.5 if long_hit else 0.0)
     if any(c in line for c in CONCLUSION):
@@ -3473,12 +3666,17 @@ def cmd_pre(a: argparse.Namespace) -> int:
   bad = 0
 
   # ── 1. 记忆 ─────────────────────────────────────────────
-  rec, recall_err, _ = _run_json(
+  # 2026-12-13 修：没给任务词时 recall.py 只打 help、不输出 JSON，
+  # 原来照样调用 → `lab pre`（只查机制一致性）永远带两条假红。
+  rec, recall_err, _ = (None, '', 0) if not task else _run_json(
       lab.with_name('recall.py'),
-      ([task] if task else []) + ['--top', '6', '--body', '2', '--json'])
+      [task, '--top', '6', '--body', '2', '--json'])
   if rec is None:
-    bad += 1
-    print('【记忆】⚠️ ' + recall_err.strip()[:160])
+    if task:
+      bad += 1
+      print('【记忆】⚠️ ' + recall_err.strip()[:160])
+    else:
+      print('【记忆】（没给任务词——跳过检索；带任务词才能查）')
   else:
     terms = rec.get('terms') or []
     hits = rec.get('hits') or []
@@ -3486,7 +3684,7 @@ def cmd_pre(a: argparse.Namespace) -> int:
     print(f'   {rec.get("total", 0)} 条里命中 {len(hits)} 条')
     if not hits:
       print('   零命中——按新任务处理；如果确实做过类似的事，换个更具体的词再试一次。')
-    for i, h in enumerate(hits[:2], 1):
+    for i, h in enumerate(hits, 1):
       imp = h.get('importance') or 0
       title = h.get('title') or ''
       hit_words = ' '.join(h.get('hit') or [])
@@ -3495,18 +3693,24 @@ def cmd_pre(a: argparse.Namespace) -> int:
       print(f'   {i}. [{imp}/5] {title}')
       print(f'      命中: {hit_words}   分数 {score}   id {mid}')
       body = (h.get('content') or '').strip()
-      if body:
+      if body and i <= 2:
         for ln in body.splitlines():
           print('      ' + ln.strip()[:240])
+    if len(hits) > 2:
+      print(f'   （命中 {len(hits)} 条全部列出；第 3 条起只给标题/命中词，读全文用 memory_search "<id>"）')
   print()
 
   # ── 2. 档位 + 路线 ───────────────────────────────────────
-  tj, tier_err, _ = _run_json(
+  # 同上：没给任务词时 tier.py 会 parser.error（exit 2），跳过而不是记 bad。
+  tj, tier_err, _ = (None, '', 0) if not task else _run_json(
       lab.with_name('tier.py'),
-      ([task] if task else []) + ['--no-assets', '--json'])
+      [task, '--no-assets', '--json'])
   if tj is None:
-    bad += 1
-    print('【档位】⚠️ ' + tier_err.strip()[:160])
+    if task:
+      bad += 1
+      print('【档位】⚠️ ' + tier_err.strip()[:160])
+    else:
+      print('【档位】（没给任务词——跳过；带任务词才能判档）')
   else:
     print(f'【档位】{tj.get("tier") or "?"}')
     opts = tj.get('opts') or []

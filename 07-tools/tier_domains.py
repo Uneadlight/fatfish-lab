@@ -19,19 +19,20 @@ PATH_OPTIONS = [
                   "侧面",
                   "立体验收",
                   "投影",),
-            "tools": "lab blender（手写几何/厚度/倒角/渲染） / lab i23d（单图→GLB） / read_image（渲染结果肉眼验收）",
+            "tools": "lab blender（手写几何/厚度/倒角/渲染） / tools/hy3d/hy3d.py（云端 Hy3D 3.6 图生3D，base64 直传、直出 GLB） / read_image（渲染结果肉眼验收）",
         "routes": [
             # 2026-11-10 血泪排序：先问「要写实吗」。要写实 → 走 E（AI 出模型），
             # 不要 → 才轮到 B/D 手搓。那天我从 B 开始手搓 8 小时，交出去被一句
             # 「只是把大体的一个形状做出来了」打回；而 E 那条路 3 分钟就能出
             # 31 万顶点带贴图的真模型。**路径选错，后面所有努力都是沉没成本。**
             ("E", "AI 生图定美术 → image-to-3D 出模型（写实首选）",
-             "真贴图、真细节、几十万顶点；`lab i23d` 一条命令，3–25 秒出白模、"
-             "3 分钟出带 19 MB 贴图的精细模型；写实度是手搓模型的几十倍",
-             "要公网图片 URL（base64 会被拒 UrlIllegal）；图床只剩 uguu.se / litterbox 可用；"
-             "并发默认 1（第二个报 RequestLimitExceeded.JobNumExceed）；要 key 要网要钱；"
-             "产出是 OBJ zip（obj+mtl+texture png），得自己转 GLB",
-             "GLB 里 materials 数 > 5 且带贴图 URI；`dump-mats.py` 看 baseColor 不是纯白"),
+             "真贴图、真细节、几十万顶点；**2026-12-12 起走 `tools/hy3d/hy3d.py --model hy-3d-3.6`**："
+             "6 分 17 秒 / 45 额度，出 71.5 MB 带贴图 GLB；写实度是手搓模型的几十倍"
+             "（旧路 `lab i23d` 与本地 TripoSR 已于 2026-12-12 全清退役；TripoSR 单图重建实测不合格）",
+             "3.6 直接收 base64（不再需要图床）；但产物大（68 MB）且 signed URL 会断——"
+             "`curl -C -` 续传 + glTF 头第 8–11 字节 length 核对；要 key 要网要钱（45 额度/次）；"
+             "面数高（旧 3.1 版 31 万顶点），进实时场景前要减面",
+             "GLB 头 declared length == 文件字节数；`gltf-transform inspect` 看 TEXTURES > 0、materials 带贴图 URI"),
             # 以下 F/G/H/I 是「交付前关卡」，不是「怎么造」——和 A/B/C/D 不在一个维度：
             # F 管性能、G 管材质、H 管光、I 管产物。选了任何一条造法，这四关都要过。
             ("F", "【关卡】合批降 draw call（任何 3D 交付的必过项）",
@@ -265,6 +266,19 @@ PATH_OPTIONS = [
              "只验一个投影会系统性漏掉另一维的错误：正面投影正确可以完全兼容侧面全错。2026-11-26 溯_v11.glb 转台实测——29 节点全靠正面截图对比两个月，转一圈才发现头发是压扁球头盔+两根竖香肠+一块方板贴额前，TailFin 悬在膝盖后方没有尾巴连着",
              "多花 3 分钟转一圈或换个方向看，省掉整轮返工",
              "交付前问：我从几个不共线的角度看过了？3D 转一圈出 24 帧、UI 至少横竖屏+滚到底、动画看中间帧、文档换读者视角读一遍。只看过一个角度就说验过了不算过"),
+            ("X", "AI 原生 3D 建模引擎 Sculta（纯 Rust 无头 1.7 MB，程序化建模 + 布尔 + 导出）",
+             "2026-12-15 抖音视频知识吸收：github.com/wrong-nebula/sculta（GPL-3.0，Rust，★26.7k，v0.4.7，2026-12-02 建）。"
+             "~1.7 MB native / ~0.8 MB WASM 纯 Rust 无头 polyhedral 建模引擎，面向 AI agent：CLI + MCP server（4 工具 eval/inspect/tx/export，900 token schema）。"
+             "Sculta-Pipe 声明式语言 + 语义选择器（vertical/top_rim/bottom_rim/outer_rim/top/sides，零索引数学）；"
+             "strict 默认 watertight 布尔、近似时自动回滚（exit 3 不写输出）；无 GPU 4 视图 PNG（~3.9 ms）+ SVG 蓝图；"
+             "导出 glb/obj/stl/3mf/step（.blend 需 Blender 桥接）。实测 Windows 0.4.7：写 5 行 flange.sculta → "
+             "sculta eval --strict --out x.glb --render x.png x.sculta 34 ms 出 V=328 F=672 WT=ok NM=0、GLB 21 KB、PNG 32 KB。"
+             "2026-12-15 已常驻装到 D:/work/tools/3d/sculta/ 目录；2026-12-24 升级到 v0.5.0（sculta.exe 8,490,496 B + sculta-mcp.exe 8,188,928 B；旧版 0.4.7 备份 备份/sculta-0.4.7-20261224/）。同一鲸鱼脚本新旧各 3 次：热墙钟 23.7–26.5 ms vs 54.1–67.2 ms（约 2.4×）、引擎 eval 12.64→4.66 ms；GLB 几何 BIN 块逐字节一致（125,784 B）、512px PNG 像素一致，GLB JSON 12,412→26,276 B 只是版本元数据变大（文件 138,224→152,088 B，别拿文件 sha 判等价）；sculta doctor ok、MCP initialize/tools=list 返回 0.5.0 与 4 工具、lab sculta 冒烟 rc=0。入口 lab sculta（参数透传，如 lab sculta eval --strict --out x.glb --render x.png x.sculta；lab sculta spec 看语言参考；lab sculta version 看版本——lab sculta --version 会被顶层 argparse 截走）；"
+             "语法坑：每条语句必须赋值（part = part | mat(...)，否则报 standalone mesh expression would be discarded）；多对象导出/渲染加 --scene。冒烟实测 1.02 ms parts=3、V=72 F=144 WT=ok、GLB 5.5 KB / PNG 19 KB。2026-12-15 小鲸鲸实战（18 parts / 10.27 ms / WT=ok，作品/sculta-小鲸鲸-20261215/）：mat() 是管道 op 不能赋给变量（ERR mat(): expected mesh）；下划线前缀变量不导出（_stalk 消失→尾巴悬空）；cone 的 z 范围是 -h/2..h/2 居中不是从 0 开始；extrude2d 在 XY 平面 z 为厚度、rot(90,0,0) 立起、text3d 平躺；**多 part 拼装后先对照相邻 part 的 bbox 交界有没有重叠（或 clearance(a,b)）再交付——512px 渲染图看不出 0.5 单位空隙，别只靠看图**。"
+             "对标 headless Blender：冷启动 15.3 ms vs 1,306.8 ms（77–89×）、completion tokens 3.49× 更少、pass 率 95.5–100% vs 79.1%",
+             "GPL-3.0（分发衍生要开源）；只做程序化几何/布尔/网格导出，不是 Blender 的材质动画生态；默认单位米（要 mm 写 units('mm')）；"
+             "视频/旧版里叫 FORMA（v0.4.6 前资产名 forma-*），仓库真名 sculta；2026-12-15 用户 m09367 授权后已装 tools/3d/sculta/ 并接成 lab sculta（装新东西仍默认先问）；Windows 资产 sculta-windows-x86_64.zip：v0.4.7 时 4 MB（解压 4.7 MB×2）；v0.5.0 时 7,007,545 B（解压 8,490,496 + 8,188,928 B，sha256 99af881e…）；lab dl 探测失败时 curl 直连 -C - 续传成功。",
+             "lab sculta eval --strict exit 0 且输出 WT=ok NM=0；GLB > 0 B；PNG 能打开且 4 视图都在；升级/性能优化型版本要新旧同输入比语义产物（GLB BIN chunk、PNG 像素）与热墙钟多次中位，不能只比文件 sha/大小"),
         ],
     },
     {
@@ -282,7 +296,23 @@ PATH_OPTIONS = [
                   "转文字",
                   "听声音",
                   "浮层", "菜单", "两级", "一级", "重置", 
-                  "popup", "弹窗", "dialog", "dropdown"),
+                  "popup", "弹窗", "dialog", "dropdown",
+                  "媒体文字化",
+                  "文字化",
+                  "可搜的文字",
+                  "能搜的文字",
+                  "文字索引",
+                  "媒体索引",
+                  "图片里的字",
+                  "视频里的字",
+                  "画面里的字",
+                  "截图里的字",
+                  "抽帧",
+                  "图片转文字",
+                  "视频转文字",
+                  "音频转文字",
+                  "提取文字",
+                  "媒体转文字",),
             "tools": "desktop_screenshot（整窗） / read_image（原图细节） / lab ocr（图上小字）",
         "routes": [
             ("A", "写 verify.mjs 式验收器（契约钩子 + headless + 数字表）",
@@ -321,7 +351,8 @@ PATH_OPTIONS = [
             ("R", "视频先问「有没有声音」——有就 lab asr，再考虑抽帧 OCR",
              "84 秒视频 34 帧 OCR 出 315 行大部分是重复标题；ASR 一遍出 478 字完整口播，RTF 0.044（22 倍实时）",
              "纯图表/无旁白的视频没有语音可转；ASR 有同音错字（外TDLP/cloud），专有名词要回头核",
-             "拿到视频先跑 lab asr；字数 < 100 且时长 > 30 秒，说明真没旁白，再转 OCR 路线"),
+             "拿到视频先跑 lab asr；字数 < 100 且时长 > 30 秒，说明真没旁白，再转 OCR 路线；"
+             "转完按「音频 / 视频」域 R 条校验字数/时长比（正常口播 4-5 字/秒），偏短就分段重转"),
             ("AB", "有状态的浮层/菜单：关闭时把内部状态一起重置——用户的心智是「关掉重开=从头开始」",
              "2026-12-01 dsh-composer-actions 的「常用」两级菜单：我让 stage 跨开关注存在，"
              "于是从「表情包」关掉后再点开，还停在表情包——用户说「必须点返回才能回到一级选项，这样子有点麻烦」。\n"
@@ -330,14 +361,19 @@ PATH_OPTIONS = [
              "用户想「连续选两条」时要重新点开一次；记忆面板这类状态有意义的浮层不适合套用",
              "点开 → 进二级 → 点浮层外面关掉 → 再点开**应该在根级**；"
              "如果还停在上次的二级，说明关闭路径漏了重置（常见漏点：点外面关 / 选中后自动关 / 按钮再点一次关，三条路都要）"),
+            ("AC", "媒体文字化：目录里的图片/音频/视频 → 可搜文字索引（tools/media_text/media2text.py）",
+             "一个命令把 OCR 和 ASR 串成收口：python tools/media_text/media2text.py build <目录> --out <索引目录> 扫图/音/视频 —— 图片走 lab ocr(RapidOCR)、音频走 lab asr(SenseVoice)、视频=口播 ASR+按间隔抽帧 OCR(跨帧重复行只留首次)；search 多关键词 AND 查、status 看失败项；同 path+size+mtime 增量跳过。2026-12-16 实测合成样张 png+6.46s mp4：首跑 8.59s，2 条 173 字（mp4 103 字=口播 rtf 0.028+画面字去重后 1 帧）；二跑缓存命中 2 / 0.0s；13 个单测通过。纯本地不联网",
+             "抽帧随视频时长线性涨：默认每 10s 一帧、最多 12 帧（超 120s 只看前 2 分钟画面，要调 --frame-interval/--max-frames 或 --no-frames）；无音轨视频只有画面字；索引含用户媒体文字可能带隐私→默认 out 在 tools/media_text/out 已 gitignore，不外传不入库；独立脚本未挂 lab 主命令；默认最多扫 200 个文件",
+             "python tools/media_text/media2text.py build .tmp/p1_samples --out .tmp/p1_samples_out → ok 2 error 0；search 媒体文字化 命中 image+video；search 不着急 只命中 video；status ok 2；pytest tools/media_text/test_media2text.py 13 passed；二跑新处理 0 缓存命中 2"),
         ],
     },
     {
         "domain": "图片 / OCR / 看图理解",
         "words": ("图片", "OCR", "识图", "照片", "图里", "看这张", "截图里",
                   "识别文字", "提取文字", "文字识别", "截图里的字", "图片里的字", "这张图",
-                  "看图", "读图", "扫描件", "小字", "图标", "画面内容", "图上", "图上面"),
-            "tools": "read_image（直看，快） / lab ocr（版面+坐标） / vision_describe（语义理解，要联网）",
+                  "看图", "读图", "扫描件", "小字", "图标", "画面内容", "图上", "图上面",
+                  "结构化识图", "结构化识别", "识别结果", "阅读顺序", "双栏", "版面分析", "文字坐标", "lab see"),
+            "tools": "read_image（直看，快） / lab ocr（纯文字快） / lab see（结构化 JSON：行/段落/阅读顺序/坐标） / vision_describe（语义理解，要联网）",
         "routes": [
             ("A", "lab ocr（RapidOCR 本地）",
              "免费、0.6 秒、离线；只要文字时最划算",
@@ -351,6 +387,10 @@ PATH_OPTIONS = [
              "最准，没有任何中间层",
              "一次只能一张，要我人在",
              "看完能说出具体位置和数量"),
+            ("D", "lab see 结构化识图（本地 RapidOCR 内核，输出行/坐标/阅读顺序 JSON）",
+             "要的是结构化文字（每行 text 带 x0/y0/x1/y1、score、reading_order、paragraphs）或 lab ocr 平文本乱序时用它；免费、离线，实测 2560×1440 截图 2.85 秒出 142 行/24 段",
+             "与 lab ocr 同一个 OCR 内核，只要纯文字不必多走一步；只认图不认 PDF/视频（要先抽帧/转图）；它不理解画面语义，那用 vision_describe/read_image",
+             "`lab see 图片 --json` → ok:true、lines 非空且每行含 text/score/x0/y0/x1/y1、有 reading_order(单/双栏)/paragraphs；2026-12-16 实测 .tmp/desk-plan.png 得 142 行、24 段、reading_order=single"),
         ],
     },
     {
@@ -561,6 +601,12 @@ PATH_OPTIONS = [
             "LTX 的 `ltxv-spatial-upscaler-0.9.8` 配主模型 `ltxv-2b-0.9.6-distilled` 实测三档：`up-denoise 0`（只放大不精修）1024x1536 / 30.3 秒 / 内容完整清晰度提升；`0.25` 66.1 秒 / 脸糊掉起纹路；`0.5` 1664x2432 / 309 秒 / 二次元角色被重画成写实人脸。放大器输出的 latent 本身能正常解码，崩坏全部发生在第二阶段采样——这是代次不兼容，不是参数没调好。模型要放 `models/latent_upscale_models/`（不是 checkpoints，放错报 `value_not_in_list … not in []`）。",
             "主模型与放大器同代次（都 0.9.8 或都 LTX-2）时，denoise 0.3-0.5 的精修路径是标准做法、效果正常；只要求尺寸变大而不要求更精细时，任何代次都该用 denoise 0。",
             "一上来就用 denoise 0.5 看到崩，就判定「这个放大器不能用」= 没区分「放大器坏」和「第二阶段重画」；反过来把 denoise 0 当万能 = 拿不到精修的好处。"),
+        (
+            "X",
+            "【精确控制】出图差一点（多一只手/少一只羊/颜色错）→ 现有两条路是重抽或 inpaint；第三条是「LLM 写 Python 改像素 + 冻模型重渲染」的零训练闭环",
+            "Code as Pixels（arXiv 2612.17346，`Hongyang-Du/code_as_pixels`，MIT，277 星，2026-12-01 开源）：冻结的 flow-matching 模型（FLUX.1-dev / Qwen-Image / LongCat-Image / MiniMax-H3-Image）不微调——T2I 跑一次 Euler ODE 缓存中间 latent，VLM 发现缺陷（数量/布局/颜色）后写 sandboxed `edit_image(img)` Python 脚本，掩码潜在变量重入，最多 2 轮；TI2I 用 OpenCV 语义 mask + 可选 2D 像素草稿 + `flowedit_fresh` 等 3 种渲染模式，最多 3 轮 review（ACCEPT / TUNE_SAMPLER / REVISE_CODE_AND_RERUN / CHAIN_CODE_ON_OUTPUT）。它治的是「可被代码精确表达」的缺陷（删掉第五只羊、帽子改红、左右手），不是质感风格",
+            "官方 README 的 min GPU VRAM 表（2026-12-14 实读）：flux(FLUX.1-dev) ~32 GB（T5 auto-offload）/ qwen(Qwen-Image) 48 GB 或 80 GB / longcat(LongCat-Image) ~32 GB / h3(MiniMax-H3-Image) 2×80 GB 或 1×80 GB——本机 8 GB 差 4 倍，正规路径跑不了；且还要 VLM backend（OpenAI/Anthropic API 或 codex CLI）。另外：每轮重入 latent 算力翻倍；本机 SDXL + LCM 不在支持列表，FLUX.3 Klein int8 也不是这套采样器；277 星 / 12-01 开源，还没被大规模验证",
+            "别把它当「出图更漂亮」——它不会让基础画质变好。判据：缺陷能写成一句代码（删掉第五只羊 / 把那块改成红）才走闭环；「感觉不对/风格不像」这类不可代码化的还是重抽或 inpaint"),
         ],
     },
     {
@@ -671,6 +717,7 @@ PATH_OPTIONS = [
     {
         "domain": "改插件 / 部署 / 装东西",
         "words": ("插件", "deploy", "安装", "卸载", "profile", "cordis", "bundle", "升级", "市场", "社区", "dshmarket", "mcp", "skill", "技能", "插件索引", "现成的", "第三方", "cli", "命令行工具", "可执行文件", "版本", "新版本", "更新", "要不要升", "可选依赖", "ModuleNotFoundError", "import 失败", "try except import", "第三方包改不动", "uiSession", "当前会话", "会话 id", "sessionId", "slot", "dock", "客户端插件", "输入框", "UI 插件", "独立按钮",
+                  "内置 bundle", "内置能力", "app.asar", "asar", "plugin_manager", "list_bundles", "内置语音",
                   "子进程写权限",
                   "pipe:1",
                   "沙箱只允许子进程写工作区",
@@ -706,6 +753,13 @@ PATH_OPTIONS = [
                   "该删",),
             "tools": "lab vet（装前扫权限） / lab deploy（改完生效） / lab selfcheck（版本漂移看第 17 组） / env_doctor（坏了查）",
         "routes": [
+            ("AK", "MCP 服务器从哪来：反查插件 cordis.patch.yml 的 serverName",
+             "DSH「设置→插件→MCP」页管理的是 `@deepseek-ai/dsh-mcp-client` 实例；desk/toolknit 自 2026-12-13 起 "
+             "统一由 `@un10086/dsh-mcp` 一个 cordis.patch.yml 三条 insert 挂进来（mcp-panel 本体 + 两条 client 桥；旧外壳包 dsh-mcp-agent-desktop / dsh-mcp-toolknit 已退役）"
+             "（stdio 指向本地 exe 或 node 脚本）。判据：工具面只有 `mcp__desk__*` / `mcp__toolknit__*` "
+             "两组就是只有两个；插件（进程内加载、改行为）≠ MCP（独立进程、通过协议暴露工具）",
+             "新增/改 MCP 要重启 DSH 才注册工具；面板只追加写 cordis.patch.yml，不写回插件包",
+             "`grep -n serverName E:\\DS公作区\\dsh-mcp\\cordis.patch.yml`；工具面 mcp__ 前缀组数对得上"),
             ("AJ", "版本对账：源码 vs 发布仓库快照（`lab pluginsync`）",
              "按 `SELF_BUILT` 顺序把源码 `package.json` 的 version 和 "
              "`repos/dafeiyu-lab/09-plugins/<目录>/package.json` 的 version 并排列出，"
@@ -733,7 +787,7 @@ PATH_OPTIONS = [
              "**判断「到底加载了没」看 fiberPhase，不看配置文件**",
              "三段各有盲区，只看一段会误判：`lab plugins` 的 installed/source 是从 dependencies 推的，"
              "bundles 里有而 dependencies 没有的会显示 installed:false（2026-11-05 栽过）；"
-             "`env_doctor only=health` 抓不到「加载了但工具没注册」（同日 dsh-ops 就是）；"
+             "`env_doctor only=health` 抓不到「加载了但工具没注册」（同日 dsh-ops 就是）；也抓不到「patch 表达式失败」——2026-12-13 workflow-skill 的 `bundledSkillDir` 里 `resolve('@local/...')` 旧 scope 名，resolve 抛 MODULE_NOT_FOUND → skill 提供者加载失败、`workflow` 技能从目录消失，而 health 21/21 全绿；"
              "`plugin_manager` 只读列表要分页（total 250+），装/卸触发 pnpm 重算有风险",
              "三级都对上才算通：`lab plugins` 版本号和 package.json 一致 → `only=health` 能加载 → "
              "fiberPhase 是 active 且 enabled 是 true；最后再调一次那个工具本身"),
@@ -769,7 +823,7 @@ PATH_OPTIONS = [
              "`cordis.patch.yml` 写 `- insert: - id: <x> / name: '@deepseek-ai/dsh-mcp-client' / "
              "config: {serverName, transport: stdio, command, args, failOnStartupError: true}`，"
              "stdio 的 command 要指**真实二进制**不是 .cmd wrapper）；④`plugin_manager install_bundle` "
-             "后调 `mcp__<serverName>__<tool>` 验。2026-11-12 实例：agent-desktop → serverName `desk`、67 工具",
+             "后调 `mcp__<serverName>__<tool>` 验。2026-11-12 实例：agent-desktop → serverName `desk`、67 工具；2026-12-13 起 desk/toolknit 两个桥并入 @un10086/dsh-mcp 的 patch（不再单开外壳包；新增第三方 MCP 仍按这三步建配置-only bundle）",
              "`application: applied` 就即时生效，**不用重启**（env_doctor 那条「配置已改动可能没重启」是时间戳误报）；"
              "serverName 决定工具前缀，改名等于所有调用点失效；bundle 必须放工作区，不要手写 profile 的 package.json",
              "`mcp__<server>__<某个只读命令>` 返回 ok:true 且数据是真的（不能只有 status 能通）；"
@@ -806,7 +860,7 @@ PATH_OPTIONS = [
              "就回落该包单资源 URL **再执行一遍同一份 client.js** → `duplicate factory registration` "
              "→ web boot `1 entry did not activate`，界面直接打不开、只能禁用所有插件才进得来",
              "要改的名字有四处（`package.json` name / `lib/client.js` 的 `__ModuleLoader__.load({id})` / "
-             "`cordis.patch.yml` 的 name / profile 的 bundles+dependencies）；**热加载看不出来**——"
+             "`cordis.patch.yml` 的 name / profile 的 bundles+dependencies）；**2026-12-13 补第五处**：patch 里 `createRequire(baseUrl).resolve('@scope/包名/...')` 这类**嵌入的包名字符串**（dsh-workflow-skill 的 `bundledSkillDir` 表达式）不会随改名自动更新 → resolve 抛 MODULE_NOT_FOUND → skill 提供者加载失败，插件页报异常、`workflow` 技能从技能目录消失，而 `env_doctor only=health` / `only=bundles` 全绿查不出；改名后要 `grep -rn '@旧scope/' <插件目录>` 扫 patch 里的嵌入字符串（2026-12-13 workflow-skill 实例）。**2026-12-14 补第六处**：typert manifest 的 `package` 字段（`lib/typert.host.js`、`lib/client.js`、`src/client/remote.ts`、`src/typert.host.ts`、`lib/types/typert.host.d.ts`）——不改则 typert-loader 报「TYPERT manifest names package 旧名 — the manifest must be owned by the package that exports it」、该 contributor 注册失败（dsh-mcp fork 实例）；`包名#协议id` 这类字符串两边一致可不动。**热加载看不出来**——"
              "只有冷启动才走这条路径，所以「没报错」不等于改对了",
              "①`node --check` + js-yaml 解析 patch（`@` 开头的值必须带引号）；"
              "②离线复现（当时用临时脚本，已随 `.tmp` 清理；要点：真实 client-modules + 真实 client.js，旧 id 必抛 duplicate）（真实 client-modules + 真实 client.js，旧 id 必抛 "
@@ -907,6 +961,42 @@ PATH_OPTIONS = [
              r"2026-12-03 实测：`G:\启动大肥鱼.bat` 原版把 `fix-profile-links.ps1` 的路径写成 `%HERE%\fix-profile-links.ps1`（实际在 `G:\workspace\tools\portable\`），powershell 每次报「找不到文件」——用户看到的就是那个窗口、不是 DSH 本身；另有两坑：全程无 `pause` 导致闪退看不到原因、`chcp 65001` 配 GBK 编码的 bat 中文乱码。修复版 1,353 B / 46 行 / GBK+CRLF：`chcp 936` + 正确路径 + `if exist` 检查 + 三步进度提示 + `timeout /t 8` 保窗。判据：便携实例的 profile 里全是 `link:D:/work/...` 这种绝对路径，换盘符就断 → 启动器必须先跑修复器，再起 exe。",
              "每次启动多跑一个 powershell 步骤（约 1 秒）；bat 多 30 行",
              "双击入口后出来的是 cmd 窗口还是 DSH 窗口；`fix-profile-links.ps1` 输出「已按当前盘符修正」；exe 不存在时 bat 会 pause 而不是闪退"),
+            ("AL", "跨 MINOR 版本放宽第三方 host 插件 engines：先隔离验证运行时行为，「不加载」是默认安全态（2026-12-13 事故）",
+             "2026-12-13 实测：0.2.2-rc.5 → 0.3.0-rc.1 后 dsh-ops 0.5.7 声明 `>=0.2.2-rc.1 <0.2.3-0` 被拒、不加载；我把它放宽成 `>=0.2.2-rc.1 <0.4.0-0` 后它加载了，重启后整个会话列表被删、新会话打不开（豆包从回收站接回，数据最终完整）。根因不是「engines 该不该放宽」而是：**我只验证了「能加载」，没验证「加载后它碰我的数据面做了什么」**。",
+             "第三方 host 插件（会注入服务、碰会话/文件/进程）跨版本放宽前先做四件事：①用 `dsh-upgrade-plugin` / `dsh-doc` 技能读版本差异；②registry 安装（node_modules）的包**不要改**——skill 原话 Never patch a registry-installed copy；③真要试就在隔离环境（另一个 profile / 临时实例）里试，不在正身上试；④「不加载」是默认安全态，为恢复工具去冒数据风险是亏本买卖。即使放宽声明能加载，0.3 的 API 变化（如 @deepseek-ai/dsh-session 删了 appendPluginRecord 导出）仍可能让它运行时崩——加载成功证明不了能用。",
+             "能说出「这个插件会碰哪些数据面（会话/记忆/文件/进程）、我在哪隔离验证过」才允许放宽；说不出就保持不加载，用内置工具替代。等作者发布兼容版是正常路径，不是拖延。"),
+            ("AM", "DSH 跨 MINOR 升级前先对齐第三方插件的 engines / peerDependencies，不满足就接受它停用（2026-12-13）",
+             "2026-12-13 实测：0.2.2-rc.5 → 0.3.0-rc.1 升级前只做了配置备份（patch / memory / package.json），没查插件 engines；升级后 dsh-ops（声明 >=0.2.2-rc.1 <0.2.3-0）被拒、dsh-fail-guard 顶层 import 报 @deepseek-ai/dsh-session 缺 appendPluginRecord。",
+             "升级前该做一遍：lab plugins / env_doctor only=plugins 列出全部第三方 host 插件，逐个读 package.json 的 engines.dsh 与 peerDependencies 范围，把不满足新版本的列成「升级后预计停用」清单——这样升级后的 skip 是预期的，不会手忙脚乱去放宽声明。",
+             "能说出「升级后哪几个插件会因 engines 被挡、我接受它们停用」才算做过升级前检查；说不出就是没查。升级后 4 项验证缺一不可：C:\\Users\\<user>\\.dsh\\sessions 文件数不变 / 界面会话列表完好 / env_doctor only=health 全绿 / 核心记忆 sha256 不变。"),
+            ("AN", "fork 第三方插件成自研：先复制源码到工作区改四处身份，旧包留备份不直接删（2026-12-13 dsh-mcp-panel 0.6.37 → @un10086/dsh-mcp 0.6.38 实测）",
+             "触发：用户要「完全接手某个第三方插件，让它变成自研插件」（2026-12-13 用户原话「就把这个 MCP 完全接手吧，让它变成你的自研插件」）。八步："
+             "①复制源码到工作区（lib + src + locale + LICENSE + package.json；不碰 node_modules，那是安装副本）；"
+             "②package.json 改 name（@un10086/dsh-*）/ version（原版 +1）/ engines.dsh 放宽到 >=0.2.2-0 <0.4.0-0（peerDependencies 可不动，运行时不查）；"
+             "③client.js 第一行注册 id 必须等于新包名（**改名共六处，清单见 O 条**；内部 wire 协议 id 与 CSS 属性不动）；"
+             "④写自己的 cordis.patch.yml：把要融合的外壳包（纯配置型，如两个 dsh-mcp-client 桥）的 insert 行并进来，本包行 name 写新名、桥行 name 写官方包名；"
+             "⑤profile package.json 的 dependencies 与 dsh.profile.bundles 删旧加新（link:D:/work/<dir>）；"
+             "⑥旧包目录移到 .tmp 备份，不直接删（回滚要它）；node_modules 里建 junction 指向工作区源码；"
+             "⑦验证：node --check 三入口 + env_doctor only=bundles（12 个浏览器端 bundle 注册 id 与包名一致）+ 冷启动后工具集出现；"
+             "⑧改 profile 用「读 → 改 → 校验 JSON → 原子写」，别用多次 edit 分段改（中间态可能坏）；"              "⑨**依赖闭包**：link 包没有自己的 node_modules——凡 lib 里 import 了 `@deepseek-ai/*`，必须把闭包从 app.asar 解到 `<包目录>/node_modules/`（2026-12-14 dsh-mcp：19 包 / 973 文件 / 8.95 MB；正则递归扫 import 得闭包，只补第一层会继续缺）；"              "⑩**隔离 profile 验证**：先在 `.tmp/<name>-test-home` 建测试 profile 冷启动跑一次，再上主 profile——typert manifest 这类错误在主实例只打日志、不阻断启动，肉眼看不出来。",
+             "维护面 +1：以后每轮 DSH 升级都要对齐上游（同 I 条接管 bili 的模式，上游更新自己跟）；fork 带 browser bundle 的插件时 client 侧不保证全兼容（dsh-mcp-panel 原版 engines 写 <0.3.0）；旧包别直接删，回滚靠它。",
+             "env_doctor only=health 全绿 + only=bundles 注册 id 一致 + 运行时工具集出现（mcp_probe / mcp__desk__* / mcp__toolknit__*）+ 冷启动成功不报 Web RPC failed。启动报错先捞 `AppData/Roaming/@deepseek-ai/dsh-desktop/logs/crash-*.log` 原文，别急着点安全模式（安全模式会把 bundles 写成 4 个核心包）。"),
+            ("AO", "更新已装第三方插件要对照三件套：dependencies / dsh.profile.bundles / cordis.patch.yml；bundles 漏了重启后不加载（2026-12-16 dsh-ops 0.5.8 实测）",
+             "2026-12-16 实测：dsh-ops 0.5.7→0.5.8（pnpm update），只在 cordis.patch.yml 加回 dsh-ops 行、dependencies 变 ^0.5.8，漏了 dsh.profile.bundles——重启后 dsh-ops 不加载（bundles 决定「加不加载」，2026-11-05 已写进外来插件掌控表），它的 ops-ptc 预设没人注册（12-13 的临时声明已删），当前会话 preset 就是 ops-ptc → 发不了消息；用户在插件页点「打开 dsh-ops」→ plugin_manager 把它写回 bundles → 0.3 下 bundles 热加载恢复。另 0.5.8 的 ops-ptc 由 registerOpsPtcPreset 运行时注册，profile patch 不能再手写同名 preset 声明（会 Duplicate agent preset: ops-ptc）。",
+             "更新已装插件后、重启前逐项对：①dependencies 版本 ②dsh.profile.bundles 包含该包 ③cordis.patch.yml 的 row（若有）④engines 满足当前 DSH。不要只改 patch/版本号就宣布完成。",
+             "能说出「plugins 列表/bundles 里有它」才算更新完；重启后验证 ops_status state=ready + 工具面出现 + 会话能发消息。"),
+            ("AP", "自研 host 插件上线：先隔离真实实例跑通，再真手机—真桌面同一会话三条硬验收（2026-12-19 手机门实测）",
+             "触发：要给 DSH 做「带自己 HTTP 服务/工具」的自研 host 插件并真交付。顺序：①插件内独立 node:http 小站，不依赖 dsh-web（桌面 Electron 不一定加载它）；认证/配对/限速/日志脱敏做成不依赖 DSH 的纯模块单测，DSH 桥单独一层可注入假桥；②隔离 DSH_HOME + 专用 profile 的真实实例加载，真模型经真工具入口走通；③负向安全测试打 API 层（未配对/错令牌/吊销全 401 同响应）；④备份 desktop profile→用户同意→dsh plugin add link→核对 bundles 只多这一个；⑤真手机+正式会话三条验收。",
+             "host 工具 link 安装后热加载即可用，改已加载模块（bridge/prompts）要重启且由用户点；Windows 手机热点被判 Public，入站默认阻止——先在电脑本机测通，再查防火墙加窄规则（TCP 端口+LocalSubnet+程序）；凭据只经 env 传、绝不回显原值；审批要在 waterfall 插队用 {prepend:true}、手机不在线放行回电脑；限速在 body 校验之后扣；事件白名单别漏 turn-end；node --test 加 --test-force-exit。",
+             "手机端附件显示走 blob: URL，CSP 的 img-src 必须放行 blob:（上传成功≠看得到，改后响应头实测）；能同时拿出：单测全绿、隔离实例负向测试报告、真手机上三条硬验收的亲历证据（手机发→同会话见并获回复；电脑回→手机见；另一未配对浏览器只见配对码页）；说不出「哪条只测过没真机验」就算没交付。"),
+            ("AQ", "查 DSH 内置 bundle 的真实状态：plugin_manager list_bundles（enabled/installed/version/rows）+ 自写解析 app.asar 读包 README",
+             "2026-12-22 实测：list_bundles 列 51 个 bundle，能直接看出 voice-input-bundle enabled:true / 0.3.0-rc.4、read-aloud-bundle enabled:false；asar 头前 16 字节 <4I>，JSON 从 offset 16 起、数据区 base = 8 + 第 2 个 int；抽 README.zh.md 可读到默认行为（默认禁用、输入框麦克风、转写进草稿、auto 选云端/本地）",
+             "ops_glob / ops_inspect_local_file 对 app.asar 内成员报 ARCHIVE_MEMBER_UNSUPPORTED；list 输出很大要 grep 关键词；README 写「默认禁用」不等于 profile 现在是关的；改 enabled 需权限且先问用户",
+             "能报出 bundle 的 enabled 布尔 + 版本号 + README 原文要点；旧笔记写「默认关」不算数，以现查为准"),
+            ("AS", "升级性能优化型本地二进制：同一输入新旧各跑多次，比语义产物（GLB BIN / 像素）与热墙钟中位，不比文件 sha（2026-12-24 Sculta 0.4.7→0.5.0 实测）",
+             "触发：装了新版本的本地 CLI/引擎（尤其 release notes 写「性能优化 N 项、输出 byte-identical」）。步骤：①备份旧版 exe 到 备份/<名>-<旧版>-<日期>/ 并记 sha256；②下载后对照官方 sha256 再替换；③同一输入分别用旧/新各跑 ≥3 次，分别记引擎自报耗时与进程墙钟（首次冷跑另记，不直接比）；④比语义产物：GLB 解 JSON/BIN 两个 chunk——BIN 应逐字节相同，JSON 会因 version/generator/mesh extras 变大，别拿整个文件 sha 或大小判回归；PNG 比像素（ImageChops.getbbox() is None）而非文件字节；⑤冒烟 lab 包装入口与 MCP：stdio server 不能用 --help/--version 判坏，发 initialize/tools=list 才算握手。",
+             "2026-12-24 实测 Sculta：鲸鱼脚本 0.4.7→0.5.0 热墙钟 54.1–67.2→23.7–26.5 ms（约 2.4×，引擎 12.64→4.66 ms），GLB BIN 125,784 B 相同、PNG 像素相同，但 GLB 文件 138,224→152,088 B、PNG 89,389→89,418 B（sha 不同只因版本/PNG 元数据）；官方 Apple Silicon 数据不能当本机结论；只测 1 脚本不能推广到全部 46 项优化。",
+             "能报出：旧版备份路径与 sha256、同一输入新旧各跑次数与热墙钟中位、BIN chunk/像素一致的具体断言、MCP initialize+tools/list 的版本与工具表、未验清单（哪些没测）；说不出或没留旧版备份就不算验过。"),
         ],
     },
     {
@@ -925,8 +1015,12 @@ PATH_OPTIONS = [
                   "托盘",
                   "静默安装",
                   "exit code 2",
-                  "安装包放哪",),
-            "tools": "update-dsh.ps1 / rollback-dsh.ps1 / patch-audit.mjs",
+                  "安装包放哪", "热加载", "热生效", "要不要重启", "配置生效", "volatile",
+                  # 2026-12-14 补：0.3 rc.2 升级 + 界面按钮坑 + 计划任务 + patch-audit !!js。
+                  "新版本按钮", "新版本", "rc.2", "rc.3", "rc3", "rc 系列", "0.3.0-rc.3", "计划任务", "update-dsh", "restore-deps", "!!js", "跨版本升级",
+                  # 2026-12-17 补：rc.3 实测的 launcher --updated 弹窗与 patch-restore 安全闸。
+                  "DSH launcher", "DSH executable not found", "--updated", "更新后弹窗", "更新完弹窗", "OPS 不兼容", "patch-restore", "patch-baseline",),
+            "tools": "update-dsh.ps1 / rollback-dsh.ps1 / patch-audit.mjs / tools/dsh-launcher/launch.vbs",
         "routes": [
             ("A", "升级前：update-dsh.ps1 -DryRun",
              "先看清会装什么、会不会动插件清单；脚本自己校验 SHA512、备份 profile 三件、备份整个安装目录当回滚点",
@@ -935,11 +1029,11 @@ PATH_OPTIONS = [
             ("B", "升级后第一件事：patch-audit.mjs",
              "对比基线 `E:\\DS公作区\\备份\\patch-baseline.yml` 与当前 `cordis.patch.yml`，直接报 MISSING / changed",
              "基线太旧会报假漂移；config 值变化只提示不自动改",
-             "`RESULT: OK` 才算过，否则进 C"),
-            ("C", "有漂移：patch-restore.mjs（先 --dry-run）",
-             "只补基线有、当前缺的条目，已有条目一个字节不动，写前自动备份，重复跑幂等",
-             "只补不删；条目在但 config 变了它不管，要人判断",
-             "`RESULT: RESTORED` → 再跑一次 patch-audit 应 OK"),
+             "`RESULT: OK` 才算过；有漂移**不要用 patch-restore**（0.3 的 `!!js` 会被写坏），走 C 的备份恢复"),
+            ("C", "有漂移（人工恢复）：从升级前备份整份恢复 `cordis.patch.yml`；禁用 `patch-restore.mjs`（2026-12-17 起）",
+             "0.3 的 patch 含 `!!js`（如 bundledSkillDir），patch-restore 没带 JS_TAG schema 会写坏；脚本已加闸遇 `!!js` 直接 exit 3 拒写；update-dsh.ps1 不再自动调它，selfheal.ps1 改成只报告不自动补。基线=升级前的 `备份/patch-baseline.yml`，或直接取 `备份/dsh-update/<stamp>/profile/cordis.patch.yml`",
+             "只对 0.3 含 `!!js` 的文件禁；恢复会覆盖升级后新加的内容，先 `diff` 看清；没有升级前备份就先人工核对，不盲写",
+             "恢复整份 `cordis.patch.yml` → `node patch-audit.mjs` 应 `RESULT: OK`；`patch-restore.mjs` 对含 `!!js` 文件应 exit 3；`selfheal.ps1 -DryRun` 只报告不改文件"),
             ("D", "更新后坏了：rollback-dsh.ps1",
              "整个安装目录回滚到备份点，并还原 `cordis.patch.yml` / `package.json`",
              "备份点只留最近 2 份；会话/记忆数据不在备份里",
@@ -952,11 +1046,10 @@ PATH_OPTIONS = [
              "NSIS 的 `--updated` 分支按注册表 Uninstall 的 `$INSTDIR` 决定装到哪；指向不存在目录的旧记录会让它走错（2026-11-14 实测根因）",
              "只删 exe 不存在且 InstallLocation 也对不上的那条；删前 reg export 备份",
              "`Get-ItemProperty HKCU:...\\Uninstall\\*` 里只剩一条且那条的 exe 存在"),
-            ("G", "更新完不想每次都重修：selfheal.ps1（自愈）",
-             "`patch-audit` 发现 MISSING 才 `patch-restore`，config 值差异只报告不覆盖（那多半是自己在界面改的）；"
-             "日志 `reports\\selfheal-log.txt` 只看 `[ACTION]` 行。已挂计划任务 `DSH-SelfHeal`（登录后 5 分钟）+ `DSH-SelfHeal-Daily`（12:30）",
-             "计划任务按 Windows 登录/定时触发，**DSH 重启不触发**——更新完立刻自愈还得靠 update-dsh.ps1 里的那次 audit",
-             "`selfheal.ps1 -DryRun` 跑完 exit 0，日志里出现 `[OK] patch 配置与基线一致`"),
+            ("G", "更新完不想每次都重修：selfheal.ps1（自检；面向 0.3 已停用自动补）",
+             "自检 patch 与基线、跑 compat-check；发现漂移只报告不写（2026-12-17 起不再调用旧 patch-restore，0.3 的 `!!js` 漂移交人工按 C 恢复）；日志 `reports\\selfheal-log.txt`。已挂计划任务 `DSH-SelfHeal` + `DSH-SelfHeal-Daily`",
+             "计划任务按 Windows 登录/定时触发，**DSH 重启不触发**；0.3 自动恢复已停用，别期待它自己补 patch",
+             "`selfheal.ps1 -DryRun` exit 0；无漂移日志应含 patch 一致；有漂移日志应含 `不自动恢复` 且不改 `cordis.patch.yml`"),
             ("H", "npm 装的第三方插件，本地改动升级即失——必须建幂等补丁脚本（2026-11-15 bili 实测）",
              "`billion-context` 在 profile 是 `\"0.1.213\"`（非 `link:`），`(Get-Item).LinkType` 为空 → npm 整目录安装 → "
              "升级把 `node_modules/billion-context` 整个替换，dist 里的改动全没。做法：只改纯函数 → `node --check` → "
@@ -983,6 +1076,18 @@ PATH_OPTIONS = [
              "两个坑都是真的：①安装包放在中文路径（如 D:/work/.tmp）时 NSIS 解压自身失败，弹 NSIS Error: Error writing temporary file. Make sure your temp folder is valid.——看着像 TEMP 坏了，其实是 ANSI 路径乱码；复制到 ~/Downloads/ 立刻正常。②DSH 关窗口后还在托盘里，安装器检测到就要求退出托盘后重试，Stop-Process 关进程也不够。另：静默 /S 在本机三份安装包全部 exit code 2（WMI 脱离进程树、DSH 全关也一样）→ 不折腾静默，直接手动双击。装前整目录 robocopy 预览备份（1.05 GB，还原 7 秒），装后验三样：runtime.json 的 desktopVersion、lab plugins 的 TOTAL 21、env_doctor only=health 21/21。",
              "手动点 4-5 下约 1 分钟，DSH 会断一次；装成 0.2.3-alpha 系列（Cordis 4.0 大改）会让 21 个插件全挂、会话起不来（症状：打不开/要求禁用插件/新对话开不了/工作区消失），只能升同系列 rc。",
              "runtime.json 的 desktopVersion 变了、exe mtime 跟着变；lab plugins 仍 TOTAL 21 (client bundle: 12)；env_doctor only=health 21 个全能加载；DSH 能正常开会话。"),
+            ("M", "改完配置/开关后要不要重启：先看「这东西被谁加载」",
+             "四层判据（2026-12-04 查实，把 2026-11-21 和 2026-12-04 两次被坑都堵上）：① `cordis.patch.yml` 的 config 段（插件 config 字段、ui-chat 显示、permission 默认档）→ **热生效，不用重启**——内置 `@deepseek-ai/dsh-hmr`（`plugin_manager list_plugins` 里 `include:hmr` 为 active）精确监听 profile patch 文件（源码注释 `Exact-path watching for live profile patch files`），文件一改就重载对应插件；② 设置面板里带 `.volatile()` 的开关（dsh-fail-guard 全部字段都是 volatile）→ **当场生效但不落盘**，重启回落到文件里的值——面板点了没文件变化是设计，不是没保存；③ Host 侧插件源码（`link:` 自研包的 `lib/index.js`）→ **要重启**（内存里还是启动时 import 的旧模块）；④ 客户端 bundle（`dsh.client`）→ 刷新页面即生效。",
+             "要读对层：patch 文件热、源码不热；asar 里 grep/read 工具读不了，得 `ELECTRON_RUN_AS_NODE=1 \"$DSH_NODE_EXECUTABLE\" -e ...` 才能看源码",
+             "改完直接问用户一句「现在生效了吗」比背结论靠谱；`plugin_manager list_plugins` 看 `include:hmr` 是否 active；env_doctor 的「配置已改动可能没重启」是启动哈希启发式，热改必报、不代表真需要重启"),
+            ("N", "0.3 升级（rc 系列）：界面「新版本」按钮只用来下载，安装必须走 update-dsh.ps1 + 一次性计划任务（2026-12-14 实测 rc.1→rc.2；2026-12-17 实测 rc.2→rc.3；2026-12-18 实测 rc.3→rc.4）",
+             "用户 m08494 解释：界面更新器把它装到默认位置，跟实际安装目录（D 盘 DeepSeek Harness 文件夹）不同 → 路径/链接全断、会话打不开（crash 日志 desktop welcome: Web RPC failed）。正确做法：界面按钮只下载安装包到 updater\\pending\\ → update-dsh.ps1 认实际安装目录；脚本不能在 DSH 进程树里 Start-Process 跑（会被带走，停在「关闭 N 个 DSH 进程」），WMI Create 是 session 0 不可交互也不行 → 注册一次性计划任务（当前用户 / LogonType Interactive / RunLevel Highest）→ Start-ScheduledTask → Unregister。升级后必做：patch-audit 加 JS_TAG 支持 !!js 后应 RESULT: OK；dsh-mcp 的 restore-deps.py --check 报 drift 就无参重跑；核对 patch/package/memories sha + env_doctor health/bundles + MCP 工具数 + sessions 文件数。**2026-12-17 rc.3 补充**：升级前先把 `备份/patch-baseline.yml` 刷新为当前 profile 快照（旧基线会报假 MISSING，诱使脚本写回人已删的条目）；update-dsh.ps1 现在不自动调 patch-restore（有漂移只停），启动前自动跑 restore-deps.py 写闭包；启动器 `--updated` 弹窗见 O。**2026-12-18 rc.4 补充**：同法再次成功（一次性任务 DSH-Update-rc4-once-20261218 跑完已注销）；rc4 asar 下启动前自动把 dsh-mcp 闭包重写 360 文件并 check 一致、自检4项全 OK；升级后 env_doctor all 0需处理 / health 全过；自研插件改动 `lab deploy @un10086/dsh-self-guard` 同步，重启才生效。",
+             "只适用于本机（安装目录是 D 盘的 DeepSeek Harness 文件夹、update-dsh.ps1 在 dsh-plugin-iterate）；计划任务要当前登录用户（Interactive）才能拉起 GUI；回滚点只留最近 2 份",
+             "EXE FileVersion 变新版本 + patch/package/memories sha 与升级前一致 + env_doctor health/bundles 全绿 + restore-deps.py --check OK + 界面会话列表正常"),
+            ("O", "升级完弹 `DSH launcher`：`DSH executable not found: --updated`（2026-12-17 实测；不是 OPS 不兼容）",
+             "快捷方式指向自研 `tools\\dsh-launcher\\launch.vbs`；NSIS/electron-updater 完成更新后会带 `--updated` 参数调用已注册入口，旧 launcher 把首个参数当 exe 路径。先读 `tools\\dsh-launcher\\launch.log` 找 `FAIL exe not found: --updated`；修法：launch.vbs 把以 `-` 或 `/` 开头的首参当成安装器开关忽略，继续走默认 exe。`dsh-ops 0.5.8` 在 rc.3 加载正常，别被联想带偏",
+             "只适用于本机快捷方式走 launch.vbs 的路径；只忽略 `-`/`/` 开头首参，不要把合法 exe 路径也忽略；直接双击 exe 不经过 launcher。先读日志再归因，别先猜插件",
+             "`wscript tools\\dsh-launcher\\launch.vbs --updated` exit 0；launch.log 新行 `SKIP running=True ... exe=DeepSeek Harness.exe` 不是 FAIL；`--dry-run` 仍正常；界面/rc.3 版本与 MCP 工具数正常"),
         ],
     },
     {
@@ -1249,6 +1354,12 @@ PATH_OPTIONS = [
              "2026-12-02 造声音全程用这个方法：黏糊→四类词各一条（音频域 L）；语速→1.0 vs 1.1×；尾巴→0.22 vs 0.35 s；音色→同描述词换 seed/precision 四版。用户每次都能直接说「B 偏少女、C 偏御姐」「再拉长到 0.35」——因为对照只差一个变量，差异能被归因。反例是只交一个成品：他只能说「不太好」，我不知道该动哪一项。判据：**能说出「这两版只差 X」才算对照**，否则只是随机挑了几条",
              "生成成本×N（声音 2 s/条、图片几十秒/张）；版本多了会挑花眼，控制在 2–3 个；对照版要留档（进阶来了会问「之前那个」）",
              "交付时能一句话说清「A 与 B 唯一差别是 X」；用户反馈能直接落到那个变量上（「0.35 比 0.22 好」而不是「感觉都不对」）"),
+        (
+            "S",
+            "【独立验收】自己验收自己 = 没有独立视角：重要改动交给「第三方验房师」——换模型 / 换干净上下文再审一遍",
+            "前 Meta L8 工程师 Kun 的实战（2026-12-14 视频转述）：AI 自写的单测是对自己理解的二次复述，挂了分不清谁错、AI 还会改测试让它通过——SWE 基准实测「禁掉 AI 自写单测+集成测试」后成功率略升、token 更省。做法：改完不急着合并 → 把原始需求 + 改动记录交给另一个模型（或新开干净对话），指令「假设这段代码上线后会出事故，只挑架构漏洞、过度设计、未来维护成本」→ 按风险分级（核心业务双审、边缘小改量过关）。我的对应物：`lab claims` / `selfcheck` / `lab wrap` 全是自己验自己；subagent fork 换 provider/model 就是现成的第三方。2026-12-16 两例补强：cloudflare/security-audit-skill（★88k）一组 agent 找漏洞、另一组 agent 专门证明发现是错的（adversarial verification），finding 须在沙箱复现；google/elephant-goldfish-model（★27k）Goldfish reviewer 不带前面对话 fresh eyes 审设计文档，专挑 unstated assumptions",
+            "换模型要真换（同模型同上下文=复述自己）；每次都审成本高；审出来的问题要能落到文件行才算数",
+            "判据：①评审者真的独立（不同模型或至少干净上下文）②它挑出的问题能落到具体文件和行 ③核心改动必审、小改抽样"),
         ],
     },
     {
@@ -1267,7 +1378,9 @@ PATH_OPTIONS = [
                   # 2026-12-04 补：文档结构 / 任务打标类任务（`lab pre` 曾命不中本域，
                   # 当时误判成「缺域」，查证是 words 覆盖不足）
                   "SKILL.md", "打标", "标签", "索引", "任务类型", "Skill Router",
-                  "按任务", "读哪段", "重构文档", "文档结构", "节标签", "索引表"),
+                  "按任务", "读哪段", "重构文档", "文档结构", "节标签", "索引表",
+                  # 2026-12-08 补：课程论文/答卷类任务（答题纸模板填充实测）
+                  "答题纸", "答卷", "课程作业", "课程论文", "论文格式"),
             "tools": "write（成文） / lab lint（排版） / lab journal（留痕）",
         "routes": [
             ("A", "office 技能（docx/xlsx/pptx/pdf）",
@@ -1310,6 +1423,10 @@ PATH_OPTIONS = [
              "2026-12-03 00:58 实测：用户 m21970 指出「这四句话是你对我说的」，我回了一张拆分表说前半是他说的、后半是我说的——用户 m21992 纠正：**前半他完全没印象（是我造的）、后半才是他说的**，方向正好反。这不是第一次：①2026-11-10 凭空造人（编一段不存在的话挂 User said，mem_mwamcsry）；②2026-12-02 挂错人（句子真实存在、说话人是我）；③同晚混合（同一段里既有他的话也有我的回话，我接成一条整段当他说）。四种形态共同根因：**被指出挂错人时我第一反应是拆不是查**——拆分看起来像认真处理，却绕过了「事实是什么」；错还会顺着摘要→记忆→任务清单往下传三层。",
              "每次写归属多花 10 秒核原文；多一句自查「这句我真的能在那个消息里看到吗」",
              "写完「User said (mXXXXX)」能立刻指到那条消息的原话片段；指不到就改成「我的判断」或删掉"),
+             ("J", "填答题纸/公文表格模板：先读结构、增量改、别重新生成",
+              "2026-12-08 课程论文实测：Word 表格单元格内的分页符被忽略——正文另起页必须把章节移到 body 级段落（page_break_before=True）或让行拆分自然跨页；模板的 trHeight atLeast 13850（每行约 24cm）是空白答题框行，填正文后要删（否则多出空白页），tr1/tr2 与 table1 都要删；删掉 trHeight 后页数 6→5；**用户手改过的 docx 不能重新生成覆盖**，要读当前结构后增量改；WPS 占用时先存工作区副本再复制桌面；2026-12-15 二刷：同一格式的新课论文直接用已定稿的格式二成品当骨架——deepcopy 原型段 p13 标题/p14 正文/p47 文献 的 pPr+rPr 造新段，只改信息栏 runs 与课程时间/标题 run，删旧正文后灌新内容；正文删中英文之间的半角空格（显示编辑标记会是小点）；Word COM ComputeStatistics(2)/(0) 验页数字数、Range.Information(3)/(6) 查段落页码与垂直位置；officecli screenshot 需 headless browser 不可依赖",
+              "要读模板 XML（python-docx 只暴露段落/表格，需看 trPr/sectPr）；改错一次整篇重排",
+              "转 PDF 后逐页看：无空白页、题目/标题/正文位置对、侧栏信息完整；与用户确认后才定稿"),
         ],
     },
     {
@@ -1448,9 +1565,13 @@ PATH_OPTIONS = [
     {
         "domain": "找资料 / 调研",
         "words": ("查资料", "调研", "搜索", "网上", "文献", "论文", "什么是",
+                  "Tools3000", "tools3000", "全盘搜索", "文档正文", "全文检索", "跨盘搜索",
+                  "JEPA", "孙俊涵", "INTACT", "INTACT-Zero", "具身智能", "零样本", "zero-shot", "sim2real", "Sim2Real", "彻底解决", "机器人", "SADL",
+                  "浏览器历史", "浏览记录", "书签", "收藏夹", "微信文件", "微信附件", "微信文档", "微信收到", "聊天记录", "看了什么网页", "看了哪些网页",
                   "打不开", "403", "405", "反爬", "抓不到", "读不了", "教学材料", "星数",
                   "视频", "抖音", "短链", "别人推荐", "这个项目", "开源项目", "仓库", "源码",
                   "看源码", "比我的好", "值不值得装", "成熟度", "stealth", "playwright", "登录墙", "验证码", "抓不到正文",
+                  "口播", "口播视频", "真的假的", "是真的吗", "是不是真的", "核实一下", "帮我核实", "一手来源", "作者自报", "有没有复现", "第三方复现",
                    "语音识别", "ASR", "转写", "音轨", "原话", "字幕轨", "字幕文件", "语音转文字", "听写",
                   "通用知识",
                   "资产",
@@ -1480,7 +1601,23 @@ PATH_OPTIONS = [
                   "门槛",
                   "查证",
                   "误判",
-                  "工具不行",),
+                  "工具不行",
+                  "各自功能",
+                  "对我的帮助",
+                  "查项目",
+                  "查几个项目",
+                  "几个项目",
+                  "这几个项目",
+                  "对我有什么用",
+                  "对我有用吗",
+                  "项目对比",
+                  "对比几个",
+                  "各自是什么",
+                  # 2026-12-17 增：GitHub 十大免费开源神器/平替付费软件 类清单视频（吸收后补的触发词）
+                  "十大免费开源","十大开源神器","开源神器","平替付费","平替软件","免费软件","免费神器","效率工具","软件推荐","神器推荐","GitHub十大",
+                  "Stirling-PDF","Upscayl","FileConverter","File Converter","ONLYOFFICE","ShareX","LosslessCut","KeePassXC","draw.io","drawio","Flow Launcher","Czkawka",
+                  "只拿到音轨",
+                  "被登录弹窗",),
             "tools": "lab fetch（Scrapling：403/超时/要精确取正文/markdown 时用它，`--css`/`--md`/`--stealth`） / web_search（找） / web_fetch（普通读全文） / lab cdp（要登录态或 SPA 时开真浏览器）",
         "routes": [
             ("A", "web_search + web_fetch",
@@ -1601,12 +1738,42 @@ PATH_OPTIONS = [
              "我报了两个漏报，查证后 0 个是真的：PPT 那次文档里明确写着「只演示过没真做」，女声那次是「三源空」被误读成「整个检索空」——不查证就会往账本里写两条假样本",
              "要花几分钟 grep 原文；有时候「大概有吧」的印象是对的，查验显得多余",
              "要写「XX 漏了 / XX 没做」之前，先去原文里搜一遍那个关键词，把命中的行号贴出来；搜不到就改口说「没查到」，不说「漏了」"),
+            ("T", "跨盘找文件名 / 搜 Word·Excel·PDF·PPT 正文：先看本机有没有装 Tools3000 并开了 External CLI & MCP Search API；装了用 tools3000-cli.exe `search` / `content`（或 MCP search_files / search_content）；没装先用 ops_grep / lab find 顶",
+             "全盘 NTFS MFT 索引秒搜文件名 + 文档正文高亮片段（README 自述）；CLI 是 350KB 纯 Rust 前端，MCP 是 stdio JSON-RPC 只读 3 工具（search_files / search_content / get_index_status）；tools/list 纯本地不唤醒服务、每次 tools/call 重载 config.json，设置页关掉外部接口即生效；.ssh/.gnupg/.aws/.kube 等段与 .env/.env.* 默认屏蔽，可配 allowed_roots 白名单（2026-12-16 源码 cli.rs/mcp.rs/policy.rs 核实）",
+             "CLI 只是前端，搜索走 Windows 命名管道到 Tools3000_SearchService——必须先装主程序（v1.6.45 Setup 37.1 MB / portable 50.0 MB，GPL-3.0）并开「External CLI & MCP Search API」（默认禁用）+ 建全盘索引（README 自述搜索服务 190 MB commit）；CLI/MCP 只做搜索，不含视频里的 OCR/截图/手势/录屏；性能与内存 2026-12-16 18:35 已实测（见下）；单人为主的 C++ 项目（136 open issues）；便携版位于 E:/Tools3000 目录，是纯 ASCII 路径；放到含中文的工作区 tools 目录下启动即退 exit0，便携版要放英文目录；配置键 /search/externalApiEnabled=true（先停进程直接改 E:/Tools3000/data/config/config.json 再重启生效）；实测 5 卷 1,621,022 条索引，首次 search 9.2s（含拉起服务）/后续 0.03~0.3s，docx/pdf content 0.2s 带 snippet；需主程序 Tools3000.exe 在跑（服务 DEMAND_START 首查自起）；内存实测主程序约 116.5 MB + 服务约 47.2 MB（设置窗口开时）",
+             "`tools3000-cli.exe status --json` 应出 JSON 状态（默认不唤醒服务）；`help` 应只列 search/content/status/mcp 四子命令；`search --scope D:/ --ext pdf --limit 5 --json` 应有 hits；`content --query 关键词 --json` 的 snippet 拿回原文核对；未装时所有断言都不该说成「已具备」"),
+            ("U", "查本机个人数据：浏览器历史/书签 + 微信收到的文档用 D:/work/tools/personal/personal.py（2026-12-16 建，用户 m00507 授权）——`sources` 看数据源；`browser history [词] --browser edge|chrome|all --days N --limit N`；`browser bookmarks [词] --folder 名`；`wechat files [词] --ext pdf,docx --kind docs|video|all --limit N`；全部可加 `--json`；用 runtime python 直接执行该文件。微信文档正文再交给 Tools3000 `content <词> --scope <微信 msg/file 目录> --ext pdf --limit 3 --json`",
+             "只读本机、不联网、不改原文件：History 先复制到临时目录再 SQLite 只读查，不锁 Edge；补了 Tools3000 搜不到的浏览历史/书签元数据（2026-12-16 实测 Edge urls 1163 条/访问 3538 次、书签 43 条；Chrome 只有 11-17 前的旧历史 448 KB/书签 0；微信 msg/file 64 个文档 85.9 MB、msg/video 1190 个 jpg+mp4、msg/attach 14718 个 .dat 加密缓存）；实测 Tools3000 content 搜微信 msg/file 用「广东财经大学」得 3 条、284 ms（Tools3000 主程序在跑且外部接口开着）",
+             "边界（必须说清）：微信 4.x 的 db_storage 里 message/contact/favorite 等库全是 SQLCipher 加密（文件头不是 SQLite format 3），聊天文字读不到——不破解、不读微信进程内存，要做先问用户；Cookie/Login Data/支付信息一律不碰；读到的个人内容只进当前对话、不写记忆不外传；路径默认 F:/xwechat_files 与 %USERPROFILE%，可用环境变量 WECHAT_FILES_ROOT 覆盖；工具要随微信/浏览器版本变形时重新验 sources",
+             "`personal.py sources` 应报 Edge Default History/书签、Chrome Default、微信 docs 64 个/video 1190 个/message_0.db 加密；`browser history DeepSeek --limit 4` 有 hit 且带本地时间；`browser bookmarks --browser edge` 应 43 条；`wechat files --ext pdf --limit 5` 应 5/28 条；`--json` 应可 json.load"),
+            ("V", "一次查多个项目（各自功能 / 对我的帮助）：逐个核实真身后逐项对照，别混成泛泛介绍",
+             "用户抛来几个项目名问「各自功能与对我的帮助」时的固定打法：逐个看 README 与仓库真身（维护状态 / 目标匹配度 / 复现成本），再逐项回答「我现在用什么、它强在哪、代价是什么」。2026-11-12 的同类任务曾零域命中（lab tier 空），补上触发词与路线，下次会被拉起来。",
+             "项目越多逐个查源码越慢；只读 README 会被宣传口径带偏（Tools3000/Sculta 都踩过，要查真源码）；结论要标注哪些是实测、哪些只知道，不把看过的当用过的。",
+             "lab tier 查三个项目 Scrapling agent-desktop awesome-dsh-plugin 各自功能与对我的帮助 → 命中找资料/调研并列出本条；回答里每个项目都有维护状态/匹配/代价三句。"),
+            ("W", "「GitHub 十大免费开源神器 / 平替付费软件」清单视频：逐款核真仓库与维护状态，再按「给人用的 GUI」和「给 agent 的 CLI/库」分拣，对照现役栈后再决定装不装",
+             "2026-12-17 实测抖音《Github十大免费开源神器…》（视频 7714324874512059698，2:34，10款）：lab douyin 没拿到 video 流→lab browser open douyin + lab cdp eval 读页面章节要点；逐个用 GitHub API 核真身：真名 Stirling-PDF（视频误写 Sterling Pedia）/ Upscayl / Tichau/FileConverter / ONLYOFFICE DesktopEditors / ShareX / mifi/lossless-cut / KeePassXC / jgraph/drawio-desktop / Flow Launcher / Czkawka，10 仓库全真实且活跃，★1.6万~9.9万。判据：GUI-first 桌面神器主要给人省事，对我要看 CLI/库/本地服务；逐项对照现役工具栈（PDF→toolknit_pdf_*/OfficeCLI；超分→lab img up/ComfyUI；转换/剪辑→ffmpeg；截图OCR→lab desktop/ocr/see；搜索→Tools3000/lab find；办公→OfficeCLI/python-docx/pptx）。结论：全部不装（唯一弱候选 Czkawka CLI 用于大规模去重，等真需求），记为只知道。",
+             "视频有口播/字幕误差和营销词：'无损放大'是生成式超分并不信息无损；'纯本地'的 Stirling-PDF 是自托管 Web 应用；LosslessCut 无损只限流拷贝/关键帧；Flow Launcher 是启动器+插件不是 MFT 全盘搜索。只核到 GitHub API 元数据与页面章节要点，没读十份源码、没安装实测；★数会漂；NOASSERTION≠无许可。为省事只看功能清单就会把'免费'误当'我需要装'；清单不是我的需求。",
+             "lab tier \"GitHub十大免费开源神器 平替付费软件 哪些对我有用 要不要装\" → 命中找资料/调研并列出 W；若某工具以后真出现不可替代的缺口，重新按三看+实测评估。验证：知识库/03-实测/Github十大免费开源工具-核实与对照-2026-12-17.md 存在。"),
+            ("X", "口播视频里的成就/数字要核实：先转写，再找一手来源 + API 现查，作者自报与第三方复现分开写",
+             "2026-12-22 实测两例：珠峰滑雪（口播说 2026 年/29 岁，实为 2025-09-22 登顶、37 岁；AAC / 波兰电台 / ExplorersWeb / NYT 多源交叉验证）与 Harness²/REA（口播数据来自 ASR 错词；GitHub API 现查 star/版本/许可证；论文 +11.5 分标「作者自报，未见第三方独立复现」；无 API Key 的 demo 不调用模型）",
+             "口播与简介会串年份/年龄/数字，ASR 有同音错字（人名/项目名要回查原文）；二手媒体会抄错；抓一手页面可能 403/超时；子智能体的转述也要回原文核对关键数字",
+             "至少 2 个独立一手/权威来源一致才写成事实；每个数字标明「实测 / 官方文档 / 作者自报 / 未独立复现」；GitHub 数字用 gh api repos/<owner>/<repo> 现查不抄视频；找不到独立来源就说「未证实」"),
+            ("Y", "口播视频只拿到音轨、页面被登录弹窗盖住、或 lab douyin 直接报没拿到 <video>：用无头 Chrome + CDP 读页面文字/章节要点并对页内 video 抓帧",
+             "2026-12-22 实测：lab douyin 首次 30s 没拿到 <video>，重试只返回 audio-und-mp4a（HE-AACv2 46 kbps、无视频流）；作品页有登录弹窗盖住截图，但页内 <video> 在播（576x1024、blob MSE）。用无头 Chrome 9333 + lab cdp eval 对 video seek 后用 canvas.drawImage -> toDataURL 存 PNG，抓到 9 帧核对出 WPS 菜单名和数值。2026-12-25 实测另一形态：抖音视频页 lab douyin 30s 报「没拿到播放直链（没有 <video>…）」，但页面实际有 video（blob MSE，dur 105.4s）；改用 py tools/lab/browser.py open douyin --url <链接> --headless --timeout 30 起 Chrome 9333 → lab cdp --port 9333 --file probe.js eval 取 document.body.innerText（2902 字，含章节要点/作者/发布时间/点赞/评论）与 video.currentSrc；把 JS 写进文件用 --file 传（inline JS 经 bash 双引号会被拆坏报 Unexpected end of input）；再 pause/seek + 隐藏含登录文案的 fixed/absolute 层 + lab cdp shot 抓帧核对画面；完成后 lab browser close douyin 关实例（list 应空）。",
+             "登录弹窗只挡 DOM 截图不挡 drawImage；每帧 dataURL 约 800KB，要经 stdout 捕获再 base64 解码；seek 后等约 1.5s；只能抓画面、不拿声音（口播照旧用 lab asr 转已下载的音轨）；页面章节要点是平台 AI 生成，不等于逐字口播，引用要标明来源；lab browser text 可能为空，直接用 cdp --file eval 读 innerText；blob MSE 流不能直接 curl/lab dl。",
+             "作品页里有 <video> 且 videoWidth>0；lab cdp --port 9333 eval 设 currentTime 后 drawImage 能返回 'T=秒|data:image/png;base64,…' 并解码出 576x1024 PNG（样例见记忆 mem_mxyneuc4_fl45em）；或 cdp --file 读 innerText 出「章节要点」与 video 数；lab cdp shot 出帧（2026-12-25 JEPA 视频实测 f_38.png 等 7 帧）且 browser close 后 browser list 为空。"),
+
+            ("Z", "「彻底解决 X / 攻克某难题」类爆款视频（论文级宣称）：拆开『愿景 / 论文 / 工程 demo / 可复现证据』四层核，别被标题带走",
+             "2026-12-25 实测抖音《浙大表征王的反击！扬言彻底解决JEPA的浙大博一，真的把东西拿出来了》（作者徐不语，1:45）：lab douyin 拿不到直链 → lab browser+lab cdp --file eval 读章节要点与评论；核一手来源：项目官网 roboparty.github.io/INTACT-Zero/（~18M 策略、每任务 500–1000 条纯仿真轨迹、零真机微调、RTX 5060 约 5ms 推理、4 任务 + 1 个共训策略 6:42 一镜到底 + 自主重抓/抗干扰/多轮纠错）、GitHub Roboparty/INTACT-Zero 递归树（61 项只有网页/素材/视频，无训练代码/权重）、arXiv SADL 预印本与 LeCun 原帖报道（孙 12-13「I've completely solved JEPA…会开源」）、JEPA.fyi 第三方评估五类证据缺：代码权重+工具、完整机器人评估协议（任务/划分/尝试次数/失败样例）、多模态基准对比（V-JEPA 2/VL-JEPA/DINOv2/VLA 策略）、坍塌与扩展性诊断（有效秩/奇异值谱/多种子）、独立第三方复现。判据：官方口径/项目自报/第三方复现/我实测 标清；此处的 zero-shot 是仿真→真机不做微调，不是跨任务泛化；agent 直接读 repo tree + API 就能看出『只有网页没代码』；『彻底解决 JEPA』是原话宣称不是已证结论。",
+             "舆论噪音：标题与评论区带『营销号狂欢/叫板 GPT/OpenAI 谷歌小丑』；同名近名要分清（360°-JEPA 全景视觉 Yao Zhang、社区 open_solved_jepa / Roll-JEPA 复现、SADL/INTACT/INTACT-Zero 是三代不同工作）；日期与数字以原帖/API 为准；没转写口播全文时只能写『页面章节要点 + 截图 + 官网/媒体』，不能写成逐字口播；arXiv 日期和 GitHub 星数会漂。",
+             "lab tier \"JEPA 孙俊涵 INTACT-Zero 彻底解决 视频怎么看\" 命中找资料/调研的 Z（并列出 Y）；知识库/03-实测/JEPA孙俊涵INTACT-Zero视频核实-2026-12-25.md 存在；核心判断：『拿出真机作业回应质疑，不等于 JEPA 被彻底解决』。"),
         ],
     },
     {
         "domain": "记忆管理",
         "words": ("记忆", "记住", "忘掉", "以前说过", "存一条", "验证", "过期", "假记忆", "memcheck", "记忆副本", "记忆重复", "同一份知识存两份", "索引行", "索引不是正文", "措辞重合",
                   "注入瘦身",
+                  "注入减重", "提示词太长", "系统提示太长", "精简记忆", "精简提示词", "削减记忆", "压缩记忆", "静态注入",
                   "记忆太多",
                   "上下文太大",
                   "预算占用高",
@@ -1637,7 +1804,26 @@ PATH_OPTIONS = [
                   "原话",
                   "引用",
                   "quoteaudit",
-                  "幻觉",),
+                  "幻觉",
+                  "纠正记录",
+                  "纠错记录",
+                  "记纠错",
+                  "记一条纠正",
+                  "纠正台账",
+                  "我原来怎么想",
+                  "原来怎么想",
+                  "原来的想法",
+                  "改成什么",
+                  "我理解错了",
+                  "理解错了",
+                  "被纠正",
+                  "记忆预召回",
+                  "预召回实验",
+                  "预召回",
+                  "召回率",
+                  "自动注入",
+                  "离线回放",
+                  "golden set",),
             "tools": "memory_save/update（写） / lab recall（读） / lab assets（盘点）",
         "routes": [
             ("A", "lab recall（开工第一步，按任务原话提词）",
@@ -1678,10 +1864,10 @@ PATH_OPTIONS = [
          "把「同一份知识存两份」变成可扫：扫 memories.json × SKILL.md，按最长公共子串占比打分，`--min-ratio 0.3` 只看重复句多的",
          "**分数 1.00 只说明有一句完全重合，不等于整条是副本**——2026-11-17 抽查 12 条全误报；命令名 / 判据原文 / 用户原话本来就会两处都出现；**判是不是副本必须读 memories.json 正文，不能看系统提示里那行索引**（那是摘要不是正文）",
          "`lab memcheck --min-ratio 0.3` 列几条 → 逐条读正文判「哪边更完整」：记忆只有标题+原话 → 改指针；记忆有 SKILL.md 没有的细节 → 该补的是 SKILL.md"),        
-            ("K", "注入瘦身：按长度分档，别砍条数（2026-11-23 实测）",
-             "先量长度分布再动手——90 条硬约束 59,743 字符里，61 条 >400 字就占 51,698；重量在篇幅不在条数，砍条数=丢一条规则。改法：候选集里 ≤400 字给全文、>400 字给前 150 字摘要+id、其余保持一行索引，条数一条不动。实测 112 条 108,651 字符 → 30 全文 + 82 摘要 43,673 字符（-59.8%），候选没露头 0 条。",
-             "改的是 dsh-memory/lib/index.js 的 computeInjection（SHORT_FULL_MAX / LONG_DIGEST_CHARS / fmtDigestLong），软链安装要重启 DSH 才生效；尺子 measure-injection.mjs 的判据必须同步改（原来查「5/5 全文都在」，改后要查「每条候选是否露头」），不改尺子会把新形态误报成丢数据；长条细节要二次 memory_search 才看得到",
-             "node E:\\DS公作区\\dsh-memory\\iterate\\measure-injection.mjs → 候选里没露头 0 条、被截断 0 行、RESULT: 候选全部露头；系统提示尾行变成「全文注入 N 条 / 另有 M 条长条目摘要 / 其余 K 条索引」三档"),
+            ("K", "注入瘦身：先按长度分档；2026-12-17 起长条目默认降一行索引（v0.6.26）",
+             "先量长度分布再动手——90 条硬约束 59,743 字符里，61 条 >400 字就占 51,698；重量在篇幅不在条数，砍条数=丢一条规则。改法：候选集里 ≤400 字给全文、>400 字给前 150 字摘要+id、其余保持一行索引，条数一条不动。实测 112 条 108,651 字符 → 30 全文 + 82 摘要 43,673 字符（-59.8%），候选没露头 0 条。2026-12-17（v0.6.26）实测后继续减：>400 字长条目默认不再给 150 字截断摘要，全部降为一行索引（结论式标题+id，正文靠 memory_search / lab recall）；memory 注入 75,605→64,871 字符（-14.2%），长摘要 113→0、长条目降索引 113、候选露头 0 缺失。同日 identity.md 26,201→11,004、assets.md 5,281→3,124；三块静态合计 107,087→78,999 字符（-28,088，-26.2%）。",
+             "改的是 dsh-memory/lib/index.js 的 computeInjection（SHORT_FULL_MAX / LONG_DIGEST_CHARS / fmtDigestLong），软链安装要重启 DSH 才生效；尺子 measure-injection.mjs 的判据必须同步改（原来查「5/5 全文都在」，改后要查「每条候选是否露头」），不改尺子会把新形态误报成丢数据；长条细节要二次 memory_search 才看得到；v0.6.26 的开关 LONG_DIGEST_ENABLED 默认开减重、DSH_MEMORY_LONG_DIGEST=1 才回滚旧摘要；旧 iterate/test-injection*.mjs、test-memory-tiers.mjs 的部分断言在回滚模式下也失败（存量过期，不是本次回归），新行为由 iterate/test-injection-lite.mjs 覆盖",
+             "node E:\\DS公作区\\dsh-memory\\iterate\\measure-injection.mjs → 候选里没露头 0 条、被截断 0 行、RESULT: 候选全部露头；系统提示尾行变成「全文注入 N 条 / 另有 M 条长条目摘要 / 其余 K 条索引」三档；v0.6.26 实测 → 长条目摘要 0 条、长条目降为一行索引 113 条、候选里没露头 0 条、RESULT: 候选全部露头（全文／摘要／一行索引）"),
             ("L", "记忆时效维度：按「还要用多久」分档，别只按长度（v0.6.21，2026-11-24）",
              "原来判断只靠两个维度——多重要（importance）+ 多长（字符数）；缺的第三个是「还要用多久」。加可选字段 horizon：label 为 short 的条目不管多长都给全文、且不占 MAX_FIVES_INJECT 的 22 个竞争位（上限 8 条 / 12,000 字符）；不填 = long，与旧行为完全一致（既有 293 条一条不用改）。实测真实库：全文 30→31 条、索引 175→174 条、注入 44,028→44,687 字符（+659）。典型用例：npm 发布待办 632 字，Trusted Publisher 的 owner/repo/workflow 三格全在 300 字之后，被截成 150 字摘要等于没给。",
              "①挑选必须从 ordered 而不是 candidates——正在做的事常是 4/5，根本不在候选集里（第一次这么实现，实测数字一点没变，白改一轮）；②短期标记用完必须 memory_update 传 horizon:long 撤销，否则永远占全文位；③软链安装，改完要重启 DSH 才生效；④上限 8 条/12,000 字符，防止拿它当万金油。",
@@ -1714,6 +1900,18 @@ PATH_OPTIONS = [
              "2026-12-01 实测 11 对相似记忆（Jaccard ≥0.30），只有 2 对真能合：安全红线 0.46 是「B 包含 A 全部」，沟通偏好 0.58 是「长版包含短版全部」；剩下 9 对**各有一半是对方没有的**——同步七面 0.55（A 有「过期 vs 新鲜度」的区分、B 有完整七面清单）、DSH 更新 0.53（A 有注册表备份路径、B 有四路合并版）最典型。它们是同一主题的两代版本，不是重复",
              "要先读两条正文才能判断，光看分数会误合；而且「升重要度」也可能变成噪音（两条都 5/5 反而分不出主次）",
              "合并前先数「A 独有的句子数」和「B 独有的句子数」：两边都 >0 就只能保留为主条目 + 在正文里写一句「另见 X（互补不是重复）」，不许整条删；只有一边独有为 0（纯超集/包含）才能删"),
+            ("T", "检索不中时换改写策略，别硬查原词（2026-12-13 从 RAG 架构图吸收）",
+             "memory_search / lab recall 都是字面词匹配，用户的话和记忆措辞不同会漏。四步换法：①直接（原词）②假设（先猜答案会怎么写，用那个措辞搜）③拆子问题（一句话拆 2-3 个实体词分别搜）④回溯（用更早的上下文词/任务原话）——每步只换一个前提，换不动了才认「真没有」",
+             "改写会引入「我以为的措辞」，可能越搜越偏；每换一次要能说出「这次换的是哪个前提」，四步都不中就是这条知识真没有，别无限改写；这套是流程不是保证，命中率低时仍要改进词表（见 A/I 条）",
+             "能报出「试了哪几种改写、第几种中的」；只试原词就放弃 = 没走这条路"),
+            ("U", "记一条纠正用 lab correction add --said --was --now（用户当时原话 / 我原来的想法 / 改成什么）",
+             "把「用户纠正了我什么」结构化：--said 用户当时的原话、--was 我原来的想法、--now 改成什么了；list 看最近、stats 按标签统计、--tags 归类、--limit 控条数。补齐后能回查「我原来是怎么想的→现在改成什么」，不只留结论。2026-12-16 调用日志 23 次，路线库此前 0 提及——工具在、词没拉起来，这条补上。",
+             "要手填三条短句，比在复盘里随手写一句费事；不会自动触发，需要我记得用；它只是纠正台账，不改记忆/规则——真正固化教训仍要写回记忆或 SKILL。",
+             "lab correction list --limit 5 / lab correction stats 能返回条目；lab tier 把这次纠错记下来、说我理解错了、原来怎么想的现在改成什么 → 命中记忆管理域且能读到这条。"),
+            ("V", "记忆预召回离线回放：改检索/自动注入前先量命中率",
+             "用 `tools/memory_probe/recall_probe.py` 对现有 recall 提词打分做只读回放：自建查询集（阳性带已知锚点+对照）+ 按 createdAt 切片防未来泄漏；输出 top1/3/5、每条命中数和明细。不写 lastUsedAt、不改运行中插件。2026-12-17 实测 9 阳性 top1/3/5 切片=3/3/5、每条平均命中约121条、7条对照全有命中 → 结论不上线每轮自动预召回。",
+             "查询集和锚点要人工标；单会话16条是小样本；切片里的旧记忆正文是今天的版本（非完美时间机器）；只测 recall.py 的提词打分，不等于 dsh-memory live 检索全部行为。",
+             "python tools/memory_probe/recall_probe.py --help 可跑；默认 current/sliced 结果 top5 与笔记一致；2026-12-17 结论：「不做自动注入，保留 lab recall/lab pre 按需」写进记忆 mem_mxrpwsj8_br4ren。"),
         ],
     },
     {
@@ -1858,7 +2056,9 @@ PATH_OPTIONS = [
         "domain": "备份 / 恢复 / 回滚",
         "words": ("备份", "恢复", "回滚", "改坏了", "退回",
                   "还原", "旧版本", "更新前", "更新后坏了", "退回去", "留个底", "存档",
-                  "快照", "回滚点", "版本回退", "降级", "恢复原样", "老版本", "退回旧版"),
+                  "快照", "回滚点", "版本回退", "降级", "恢复原样", "老版本", "退回旧版",
+                  # 2026-12-14 补：删附件前扫引用的触发词。不补这些词，E 条永远命中不到本域。
+                  "删附件", "附件", "删之前", "删除前", "孤儿文件", "引用关系"),
             "tools": "lab snapshot（文件级，可 undo） / trash.ps1（进回收站） / robocopy（整目录）",
         "routes": [
             ("B", "lab config（配置备份）",
@@ -1873,6 +2073,12 @@ PATH_OPTIONS = [
              "01-DSH本体/02-profile与配置/03-自研插件/04-记忆库/05-会话数据/06-系统与桌面/07-文档与杂项",
              "手工维护，容易忘",
              "README.md 索引和实际目录对得上"),
+            ("E", "删文件/附件之前先扫引用关系：先跑 lab attach check",
+             "不是先删再找后悔药，是删之前知道谁在用。`~/.dsh/attachments/v1/objects/<sha256>` 的每个文件都被会话 jsonl 里的 attachmentId 字段（`sha256:<hash>`）引用——按 mtime 删 1,479 张，删掉的可能是某个会话正在显示的那张图，那个会话再打开就报错"
+             "实测 2026-12-14：89 个会话 / 被引用 1,349 / 现存 1,349 / 缺 1（另一会话的 198 KB jpg，C 盘和 G 盘都没有）。`lab attach check` 报四个数、`lab attach missing` 列出谁在用、`lab attach orphans --days 7` 列无引用候选",
+             "只覆盖 `.dsh/attachments`，不管会话文件本身/模型/缓存。孤儿≠立即可删：可能刚生成还没被引用，所以 `--days` 兜一道",
+             "删之前跑一次：缺失=0 才动；只从 orphans 里挑，不按 mtime 批量扫"
+             ),
         ],
     },
     {
@@ -1956,7 +2162,23 @@ PATH_OPTIONS = [
                   "流程",
                   "假绿",
                   "静默跳过",
-                  "检查本身失败",),
+                  "检查本身失败",
+                  "规则遵守",
+                  "遵守规则",
+                  "常驻规则",
+                  "守规矩",
+                  "有没有遵守",
+                  "规则抽查",
+                  "遵守痕迹",
+                  "违规痕迹",
+                  "acheck",
+                  "告警降噪",
+                  "降噪",
+                  "旧会话误报",
+                  "常驻告警",
+                  "quoteaudit 存量",
+                  "升级后自检",
+                  "post-update-check",),
             "tools": "lab selfcheck（机制漂移） / lab health（路线库） / lab sync（同步状态） / env_doctor（环境） / lab find（四层搜索，实现见 tools/lab/finder.py；说「没有」之前必须跑）",
         "routes": [
             ("A", "env_doctor（运行态总检）",
@@ -2148,6 +2370,14 @@ PATH_OPTIONS = [
               "2026-12-04 用户 m25309 推翻我「短句命中 >3 域 = 泛词」的判据，改成「逐域问这域给的路线上次用得上吗」。按旧判据我删/改过 6 处词：回查发现「关闭」从视觉域删是对的（该域 words 已有 浮层/菜单/重置 覆盖，裸「关闭」只会误拉「关闭那个窗口」）、真正漏的是中文「弹窗」（视觉域只有英文 popup）、长期跟踪域的裸「状态」是真误命中（把「这个浮层打开时状态没重置」拉走）。旧判据下改的东西没有一个能直接信",
               "新判据落地后要花 10-20 分钟把按旧判据改过的每处重审一遍（列清单 → 逐处判 对/错/漏 → 错的改回、漏的补上），比只改判据那一行贵",
               "能说出三件事才算查完：①旧判据下改了哪几处（列得出来）②每处按新判据判是「对 / 错 / 漏」③错的当场改回、漏的补上"),
+            ("AN", "查常驻规则有没有被遵守的痕迹：lab acheck --days N（只查可机械判定的违反痕迹）",
+             "读会话原文找可机械判定的违反痕迹（如思考链出现该禁的词/缺自主活动声明），--days 调最近几天、--json 给程序读；把「我有没有守规矩」从凭感觉变成看输出。2026-12-16 日志 14 次调用，路线库此前只有 1 处边缘提及。",
+             "只覆盖「可机械判定」的几条常驻规则；语义类规则（有没有真的思考过）抓不到；默认只看最近 1 天，跨天要带 --days；它只提醒不阻断；词表误报要改写法不改检查器（2026-12-04 教训）。",
+             "lab acheck --days 1 有输出；lab acheck --json 可解析；lab tier 查一下我最近有没有遵守常驻规则、有没有守规矩 → 命中自我体检域并能读到这条。"),
+            ("AO", "告警降噪：按记录时间判今天、存量脏标记跑一次清、升级后自检自动化",
+             "2026-12-17 流程优化三件：① lab wrap 的「纠正记录」当天无记录判 OK（常态不是异常）；近1天扫描的 自问自答/自主活动/授权归因 改为逐条按记录 `time`(epoch ms) 过滤，不再按会话文件 mtime 把 12-13/12-14 旧回复报成今天（`tools/lab/lab.py::_wrap_rec_within`）。② quoteaudit 实跑 35处声明/3882条真实消息、找不到0，清掉存量脏标记。③ post-update-check.py 一条命令查版本/依赖闭包/patch基线/launcher，已接进 update-dsh.ps1 启动后自动跑，只报警不自动修。",
+             "记录没有可靠时间的仍可能漏/误判；「纠正记录」不报只是不误报，不代表当天没被纠正过；post-update-check 只覆盖四项已知升级后检查，不能替代 env_doctor/selfcheck；检查器仍需要定期验证判据。",
+             "`lab wrap <任务>` 必做项全过且不再出现旧会话 12-13/12-14 的授权归因误报；`lab quoteaudit` 跑一遍后 WARN 清空；`python dsh-plugin-iterate/post-update-check.py --expected 0.3.0-rc.3` exit 0；tools/lab/tests/test_wrap.py 6 passed。"),
         ],
     },
     {
@@ -2280,8 +2510,21 @@ PATH_OPTIONS = [
         "domain": "桌面 / 浏览器操作",
         "words": ("点一下", "打开网页", "点击", "浏览器", "桌面", "鼠标", "cdp", "devtools", "调试端口", "网页截图", "截个网页", "网页自动化",
                   "点不到", "点不了", "点了没反应", "坐标", "headless", "物理点击", "帮我点", "抖音", "视频链接", "分享链接", "看视频", "b站", "视频号", "视频专用",
-                  "lab browser,浏览器入口,profile,远程调试端口,内部页,同步对话框,取正文",),
-            "tools": "lab cdp（操作已开网页） / video-watch.ps1（看视频，用完关） / lab desktop（物理点击） / agent-desktop MCP（读无障碍树）",
+                  "lab browser,浏览器入口,profile,远程调试端口,内部页,同步对话框,取正文",
+                  "抖音收藏",
+                  "favorites",
+                  "接口下线",
+                  "字段过滤",
+                  "收藏时间",
+                  "详情缺失",
+                  "cua", "computer use", "自动电脑操作", "电脑操作", "接管鼠标", "系统鼠标", "blockSystemInput",
+                  "skydive", "freefall", "实时电脑操控", "电脑操控 agent", "实时推流", "连续推流", "屏幕流", "30fps",
+                  "抢鼠标", "后台静默", "逐行流式执行", "computer use agent",
+                  "直播",
+                  "直播间",
+                  "live.douyin",
+                  "看直播",),
+            "tools": "lab cdp（操作已开网页） / lab douyin（抖音直链/下载，2026-12-13） / video-watch.ps1（看视频，用完关） / lab desktop（物理点击） / agent-desktop MCP（读无障碍树）",
         "routes": [
             ("A", "lab cdp（操作已开浏览器）",
              "能执行 JS、点元素、导航、截图；比鼠标稳",
@@ -2359,6 +2602,16 @@ PATH_OPTIONS = [
              "currentSrc 是空串 / readyState 为 0 → 视频本身不可达（私密、已删、需登录），不是抓法不对",
              "2026-12-03 实测：八个抖音视频，currentSrc 直接下到带 aac 音轨的 mp4（4,532,536 B / 33.4 秒）；"
              "先走 performance resource 再走 CDP Network 域时 v3-v8 全部 0 条音频流，绕路反而更差"),
+             ("AR",
+               "要下载抖音视频文件：直接 `lab douyin <链接|ID> --out 文件`（一条命令，2026-12-13 建）；**下完必须 ffprobe 看有没有 video 流**",
+              "用户发来抖音链接、需要拿视频文件（转写/抽帧/存档）",
+              "别自己拼 cdp goto + eval + curl——那套已封装：自动起 douyin profile（Chrome，CDP 9333）、轮询 "
+              "`video.currentSrc`、带 UA+Referer 下载",
+              "实测 2,367,752 B / 0.3 s / `video/mp4`；`--json` 给出标题+直链；纯 HTTP 抓页面是空壳（`_$jsvmprt`，"
+              "数据标记 0 命中）；yt-dlp 的 DouyinIE 仍缺 a_bogus 别去补；直播/私密会明确报「没有 video」；"
+              "图文作品（2026-12-16 实测）：不报错——回退资源表拿到只有 audio 流的 mp4（0.43 MB），`lab asr` 只出 BGM 或 `Output file does not contain any stream`；"
+               "读内容改走 `lab browser open douyin --url <url>` + `lab cdp --port 9333 eval --file <js>` 读 `document.body.innerText` + `shot` 截图，用完 `lab browser close douyin`；"
+               "**2026-12-17/18 两次实测（修正「只有图文会掉音频」的印象）：真人口播视频也会只回退到纯音频 AAC 流**——Skydive/Freefall 65.313s/444,035B、Mister Download Manager 91.44s/581,482B，`--json` 仍 `ok:true`、src 是 `media-audio-und-mp4a` 类型；`pick_src` 在 `video.currentSrc` 是 blob 时从 performance 资源表挑最大 mp4，没有校验流类型。此时口播可用 `lab asr` 当音频转，页面正文/章节走 `lab browser open douyin` + `lab cdp --port 9333 eval` 读 innerText（登录弹窗会遮截图但 innerText 仍可读）；**不要当拿到了完整视频去抽帧**。这是工具待修边界（2026-12-18 只记不修）"),
             ("AN",
              "读被反爬挡住的网页（微信公众号等）：别用 web_fetch，用 lab cdp 开真浏览器取正文容器 innerText",
              "web_fetch 返回 302 到验证码页 / 「环境异常」/ 空正文",
@@ -2372,11 +2625,39 @@ PATH_OPTIONS = [
              "③临时 wav 放 E:\\DS公作区\\.tmp 下别用系统 Temp；报 unrecognized arguments: -o 就是踩了第一条",
              "2026-12-03 实测：v4 757 秒 / v5 855 秒直接跑把内存吃到 94.3%%、杀掉后才降回 44.9%%，切片后正常；"
              "系统 Temp 下 ffmpeg 返回 4294967283（即 -13）且 wav 为 0 字节，挪进工作区立即正常"),
+        ("AP", "看摄像头画面（用户授权后抓一帧）", "Windows 上 ffmpeg dshow 常报 `Unable to BindToObject`，换 `cv2.VideoCapture(0, cv2.CAP_DSHOW)` 往往能开（2026-12-04 实测）；`cv2.imwrite` 写中文路径会静默失败，用 `imencode(...).tofile()` 或英文临时目录；抓完当场删图", "画面 480p 糊、要 opencv（本机 python 环境有 5.0.0）；涉及隐私，一次一授权", "能出非空 PNG；且能说出「他哪次授权、图何时删的」"),
+            ("AQ", "平台 API 返回不全（字段被过滤 / 接口下线）：用 CDP 打开网页版补取",
+             "2026-12-05 抖音收藏实测：user favorites 的 Items 会缺条目（ItemIds 有、详情没有），video get/text 直接报 28001056 下线。改用 headless Edge + lab cdp goto douyin.com/video/<id>，等 10+ 秒读 document.body.innerText 拿到作者/发布时间/章节正文，比在 API 上空转快得多。判据：接口 ok 但缺字段 ≠ 接口坏了，补取走网页。",
+             "要起一个浏览器进程（可复用 9222 端口）；抖音 SPA 首次只读到「视频数据加载中」，必须再等 10 秒",
+             "lab cdp tabs 能列到 douyin 页面；eval document.body.innerText 里出现作者名或视频标题"),
+        (
+            "AS",
+            "【软件控制】要操作一个没有 CLI / API 的桌面软件：先查 CLI-Hub 有没有现成 harness，别上来就写 UI 自动化",
+            "CLI-Anything（`HKUDS/CLI-Anything`，Apache-2.0，73,313 星，2,461 个测试通过，2026-11-20 最后 push）：给每个软件生成一个 CLI harness，AI 直接调软件后端命令，不截图不点鼠标；`pip install cli-anything-hub` 后 `cli-hub install <name>` 一行装某个软件的 harness，40+ 软件已在社区库里。我的现状：`lab desktop`（截图+点鼠标）和 desk MCP 都是 UI 自动化，软件改版就坏；`lab cdp` 只管浏览器",
+            "harness 是社区写的、质量不一；软件升级后可能失效；Windows 覆盖要逐个验证；我日常要操作的软件很少（ComfyUI/Office/ffmpeg 都有原生 CLI，真正缺的是剪映/PS 这类）",
+            "判据：先问「这软件有 CLI 吗」→ 没有 → 再问「CLI-Hub 里有没有它的 harness」→ 有就装，没有才写 UI 自动化或用原生 API"),
+        (
+            "AT",
+            "让 AI 直接操作电脑：0.3.0-rc.2 自带的 CUA（computer use）——旧 profile 升级不自动带，要手动在 profile cordis.patch.yml 补 cua 的 insert 行",
+            "2026-12-14 实测：0.3.0-rc.2 的 app.asar 里 dsh-web-app 带 cua.patch.yml（ui-cua + cua-runtime group：cua-provider-registry / cua-macos / cua-windows(agentPreset: ptc) / frame-forwarding / app-cast / cua-animations），但旧 profile 的 cordis.patch.yml 没有它；在 profile 末尾追加这段 `- insert:` → 重启 → `cua_run_code` 工具出现、getCapabilities 可调（platform windows / accessibility true / screenRecording true / systemInput false）。"
+            "systemInput 默认关（blockSystemInput 默认 true）——设置页那个开关点不动（报「设置未保存，请重试」）；按官方升级指南改 profile cordis.patch.yml 的 ui-cua config 加 `blockSystemInput: false` → 热生效，getCapabilities 的 systemInput 变 true。`cua_run_code` 参数 {description, code}，code 里不能顶层 return，用 inspect(...) 输出。",
+            "systemInput 默认 false 时不能动全局键鼠（L1 系统输入）；四级干扰等级（L1 系统输入 / L2 前台焦点需 app.activate / L3 后台恢复窗口 / L4 后台不打扰）；应用授权弹窗由用户点「允许」；先 getCapabilities 看能力再动手。",
+             "判据：getCapabilities() 的 systemInput 反映配置是否生效；真操作要么用户弹窗同意、要么能说出被哪档挡（FOREGROUND_REQUIRED / WINDOW_OBSCURED 等）",
+         ),
+         ("AU", "实时电脑操控 Agent（Skydive/Freefall）选型：先看实时感知、安全闸和平台，再决定装不装",
+          "2026-12-17 抖音+媒体+GitHub 核对（口播为音轨 ASR，未逐帧；未安装未实测）：OpenAI Skydive 用 30fps 桌面连续推流+语音边听边动手，官方称最快档比旧版快 26 倍、每分钟 300+ 次点击、$100/月每周 5 小时；上线不到一天，Walid 开着 Skydive 自驱+抓包 REA，30 分钟写出 MIT 开源 Freefall（GitHub API：19,971★/3,591 fork/1,361 open issues；主力 macOS 14+ Apple Silicon，Windows/Linux 仅未签名 preview）。开源版靠公有实时 API（视频锁 1fps）或本地小模型，画面变化→点击>1s；原版 Fast 档约 0.5s——差的半秒是云端实时视频流基础设施代差。可借的架构判据：闭环感知频率与延迟决定上限；大模型只规划、快决策给小模型、固定动作用确定性代码；逐行流式执行；危险动作先确认+dry-run+审计。",
+          "不装：macOS-first/Windows 仅未签名预览；全屏+辅助功能+麦克风权限、上云隐私暴露；模型 API/订阅另付费（Opensky 测接云端实时流约 $3.08/小时）；早期 issue 多；我平时是文件/代码/检索，低频 GUI 用现有 `lab cua`/`lab desktop` 按需截图已够，不为用工具找任务。若将来用户要做高频实时屏幕操控、或 Windows 正式版成熟，再重新评估。",
+          "判据：先问它靠私有云端流还是公有 1fps API（决定延迟上限）；再问本机平台有没有正式签名版、权限/费用/任务收益比。若真试装，验收硬标准=Windows 正式支持、目标 App 成功率/延迟不差于现有 lab cua、权限可控；本篇只是外部资料，不是实测结论。"),
+            ("AV", "抖音直播间（live.douyin.com）：无头 Chrome 渲染后 CDP 截图看画面",
+             "web_fetch 只拿到标题和导航壳（HTTP 200 但页面靠 JS 渲染）。看画面：①查 Chrome 在 Chrome 安装目录的 Application/chrome.exe（本机常见位置在 Program Files 的 Google/Chrome 下，用 ls 核实），PowerShell Start-Process 起独立无头实例 --headless=new --remote-debugging-port=9333 --user-data-dir=<临时目录> --window-size=1280,900 --autoplay-policy=no-user-gesture-required --mute-audio --no-first-run about:blank；②py tools/lab/lab.py cdp --port 9333 goto <直播URL> --wait 30 → sleep 10 → shot <png>；③文字用 cdp eval 读 document.title、video 元素数、document.body.innerText.slice(0,500)。公共直播间不登录也能看（原画试看18秒登录浮层不挡标清画面）",
+             "静音快照 --mute-audio 听不到主播语音（要声音另取音频流，未做）；只截一帧看不到动态；别抢用户 9222 的浏览器，用独立端口+独立临时 profile；收尾成对清：按端口拿 OwningProcess → Stop-Process -Id，确认进程 0 条再 lab trash 目录（先 trash 会报 报成功但原路径还在）；MSYS bash 里 PowerShell 单引号内再嵌单引号会报无效查询，按端口取 PID 更稳",
+             "document.title 含主播名或直播间文案；video 元素数 ≥1；shot 的 PNG >100KB 且 read_image 能看到画面；收尾后 9333 监听数 0、临时目录不在原路径"),
         ],
     },
     {
         "domain": "音频 / 视频",
         "words": (
+                  "实时语音", "语音输入", "语音控制", "语音对话", "语音助手", "语音通话", "语音合成", "朗读", "read-aloud", "语音能力",
                   "tts",
                   "配音",
                   "语速",
@@ -2480,6 +2761,14 @@ PATH_OPTIONS = [
              "2026-12-02 实测：OmniVoice 克隆 —— OmniVoice 0.5.8 是 VoiceStudio 后端的 editable 安装（79+ 依赖，含 fastapi/alembic/demucs/faster-whisper），DSH runtime 里连 torch/transformers/soundfile/numpy 都没有；改成 subprocess 调 D:\\VS\\VoiceStudio\\project\\.venv\\Scripts\\python.exe 跑 tools\\_omni_infer.py，约 40 秒就复用整套环境，不需要 VoiceStudio 界面开着。保存音频用 soundfile.write（torchaudio.save 在新版要 TorchCodec，报 ImportError: TorchCodec is required for save_with_torchcodec）。统一入口 tools\\say.py --engine omni",
              "依赖那个 venv 目录存在（VoiceStudio 删掉就失效）；首次加载 8-14 秒且占约 3 GB 显存；两条 python 环境的依赖版本不一致时行为难以预测",
              "跑 python tools\\say.py --engine omni --dry，应打印引擎 omni 与参考音路径；真跑一句，量时长 >0 且 lab asr 回读内容一致"),
+            ("R", "视频 / 播客内容吸收前：先拿原件 → lab asr 转文字 → 校验字数/时长比 → 偏短就分段重转 → 读全文 → 再判断吸收（2026-12-06 用户要求）",
+             "先按「视觉 / 界面 / 截图验收」域 R 条判断有没有声音（纯图表/无旁白不走 ASR）。只看页面简介/章节要点会漏语音内容。2026-12-06 拉两条抖音收藏：vLLM 13 分钟视频 ASR 只出 742 字（≈1 字/秒，明显漏），magpie 5 分钟出 1568 字（4.7 字/秒，正常）。做法：`lab cdp goto` 开页 → 取直链（currentSrc 是 douyinvod 直链就直接下；是 blob 就 websocket 连 CDP，Network.enable + Page.reload 抓 douyinvod 分片）→ 下载 → ffmpeg -c copy 合并音视频 → `lab asr --json` → 算字数/时长比 → 偏短分段重转（每 3-5 分钟切一段）→ 读全文再判断",
+             "ASR 有同音错字、专有名词要回查原句；页面上的章节要点/简介是二手精简文本，不能当原话；13 分钟视频 ASR 约 243 秒解码（RTF 0.309），长视频别催",
+             "能报出「视频时长 / ASR 字数 / 字数比」三项；正常口播 4-5 字/秒，<2 字/秒 说明识别漏了、要分段重转或换模型；读完全文再说吸收什么"),
+            ("S", "DSH 语音能力先分清「输入转草稿 / 朗读 / 实时通话」再选路：先官方后自研（2026-12-22 勘察）",
+             "官方 voice-input-bundle 在 desktop profile 已 enabled:true（0.3.0-rc.4；auto：已登录或配了 DeepSeek API Key 走云端 ASR，否则本地 SenseVoice；本地缓存 ~/.dsh/speech-to-text/sensevoice/models/sensevoice-onnx 约 229M）；识别结果是转写进输入框草稿、不是实时对话；read-aloud-bundle enabled:false（DeepSeek 云 TTS，音色 stella/tide）；DeepSeek API 的 ASR 整段 ≤8MiB/120s 非流式、TTS 有 WebSocket 流式",
+             "社区全双工插件（dsh-voice-mode / dsh-talk / dsh-realtime-voice 等）全是第三方、未装未测，延迟为作者自报；自研语音门要解决 VAD 断句 / 打断 / 回声 / 首字延迟，先原型实测再承诺；ops_* 文件工具读 app.asar 成员会 ARCHIVE_MEMBER_UNSUPPORTED，需自写解析脚本",
+             "每条结论标「实测 / 仅配置显示 / 文档说明」；先让官方语音输入真录一段进草稿，再决定要不要启用 read-aloud 或装插件；用户 2026-12-22 m03236 定 18:00 后再动工"),
         ],
     },
     {
@@ -2567,6 +2856,15 @@ PATH_OPTIONS = [
                   "下载量", "下载数", "多少人用", "装机量", "安装量",),
             "tools": "gh（issue/PR） / lab stage（--repo） / lab commit",
         "routes": [
+            ("K", "发布前脱敏 STOP 先分类：规则漏网 vs 误报，不是仓库里真有敏感信息",
+             "`lab stage` 报 `[STOP] 路径命中 N 行 / 凭证命中 M 行` 时先 grep 命中原文分类："
+             "①正斜杠路径（`C:/Users/...`）是 `SCRUB_RULES` 只认反斜杠的漏网——两处分隔符各补一条规则；"
+             "②`dsh-env-doctor@0.6.25` 这种「包名@版本」被 email 正则当凭证——domain 首段加 `(?!\\d)`。"
+             "2026-12-04 实测：132 行路径 + 1 行邮箱，两处都修根因后 stage 归零、push 成功",
+             "历史遗留文件（05-reports 旧报告、09-plugins 旧快照、07-tools 脚本）stage 永远碰不到，"
+             "只能写脚本批量脱敏；未被 git 跟踪的 pytest 临时产物直接删，别脱敏",
+             "`lab stage --repo repos/dafeiyu-lab` 末尾 `[OK] 可以发布`；"
+             "`git -C repos/dafeiyu-lab grep -n \"~\"` 0 命中"),
             ("A", "lab stage + lab commit（发布流水线）",
              "按清单拷贝 + 三层脱敏 + 凭证扫描 + 只重试临时性失败 + 回读校验",
              "只对 repos/dafeiyu-lab 有效，清单要逐文件写；**`lab stage` 的默认 repo 是工作区根**（`tools/lab/lab.py:36`），不写 `--repo repos/dafeiyu-lab` 会把清单里的 57 个文件摊到工作区根 `D:/work/`并新建 6 个分类目录（2026-11-13 实测 75 个文件，事后要用 trash.ps1 清）",
@@ -2593,7 +2891,7 @@ PATH_OPTIONS = [
              "逐个 `curl -o /dev/null -w \"%{http_code}\" https://registry.npmjs.org/@scope%2F<pkg>` 返回 200，且 `npm view <pkg> version` 和发出去的版本号对得上"),
             ("G", "插件上架后的维护：站点按 npm latest 装，坏版本要用 tarball 绕",
              "维护者说「npm 上是坏的」时先看能不能走路径 B：条目 yml 加 tarball 钉 release tag（releases/download/<tag>/<file>.tgz，不要 latest/download/——文件名带版本号下次发版就 404）+ 包 package.json 移掉 repository（否则站点回落 npm latest）。改完三个 URL 都 curl -sIL 验 200、YAML 用 safe_load 验键。",
-             "删 repository 等于暂时丢源码链接，发版后要加回。git rebase 解冲突后必须 grep -rn \"^<<<<<<<\\|^>>>>>>>\" 再 add——我漏了 dsh-vision/package.json，带冲突标记的文件在 main 上躺了一天。npm 用恢复码会触发 72 小时安全冻结，别用；走 TOTP 或 GitHub Actions OIDC。",
+             "删 repository 等于暂时丢源码链接，发版后要加回。**2026-12-18 补：npm 上坏版本被新版 latest 替代后，要回头发 PR 删掉旧的 tarball: 钉版——站点 probe-npm 看 npm 已发布包的 repository 回链，有 e.npm 时优先 npm latest、tarball 仅 fallback；npm 已发布旧版元数据不可变，改仓库 package.json 断不了回链，只有发新版才能修。发布脚本发完立刻 --check 的 FAIL 是 npm 202 异步假象：tools/publish-npm.py 现已改为发后轮询 latest 最多 120 秒（--wait N），对上才 OK。**git rebase 解冲突后必须 grep -rn \"^<<<<<<<\\|^>>>>>>>\" 再 add——我漏了 dsh-vision/package.json，带冲突标记的文件在 main 上躺了一天。npm 用恢复码会触发 72 小时安全冻结，别用；走 TOTP 或 GitHub Actions OIDC。",
              "npm view @un10086/<pkg> version 是目标版本；gh pr view <n> --json state,mergeable 是 OPEN/MERGEABLE；curl -sIL <tarball> 返回 200。"),
             ("H", "要网页级 GitHub 访问：别搬他的 profile，用密码在我自己的 profile 里登一次",
              "复制别人 Edge 的 profile 拿不到登录态（Edge 155 App-Bound Encryption 把 cookie 密钥绑死原路径+系统服务，复制到别处解不开，会重定向到 /login?return_to=）。正确做法：窗口模式 Edge 打开 github.com/login（headless 时 document.body 为 null，表单拿不到）→ CDP 填账号密码（存在 ~/.dsh/secrets/github-password.txt）→ 2FA 页点 More options → Authenticator app → 填 6 位 TOTP → profile 固定放 ~/.dsh/browsers/github，之后 headless 启动也保持登录",
@@ -2776,7 +3074,7 @@ PATH_OPTIONS = [
                 "每轮注入",
                 "常驻层",
                 "软偏好",
-                "规则放哪",),
+                "规则放哪", "中文思考", "思考链中文", "硬闸", "非必要不英文",),
             "tools": "edit（SKILL.md/规则） / lab selfcheck（改完验） / lab commit",
       "routes": [
           ("A", "先盘已有机制再设计（lab selfcheck + 架构文档 §〇 + SKILL §0 十八条 + lab --help 现查）",
@@ -2909,10 +3207,10 @@ PATH_OPTIONS = [
             "SDD（Spec-Driven Development）的核心：AI 看不全几万行代码，所以先写一个比代码小得多的抽象（判据），而且顺序定死——先改 Spec 再改代码。我原来只有事后验证（lab claims 对证据），开工这一步是空的；lab tier --used 只记「选了哪条路」，不记「怎么算成了」",
             "每次选路多写一行；写不出数字说明还没想清楚——那正是该停下来的时候，不是可以跳过的时候",
             "lab tier --used \"写代码/A\"（不带 --check）退出码 2 且 选路记录.jsonl 不新增；带上 --check 后记录里 check 字段有值"),
-          ("AD", "软偏好类规则放进每轮注入的 identity.md，不留在记忆列表中部",
-           "2026-12-02 实测「思考过程用中文」：这条 5/5 记忆在全文注入的 37 条里、注入 7.2 万/16 万没被挤掉，但我一整天 reasoning 几乎全英文——规则在，但不在动作发生的地方（记忆要想起才生效，identity.md 每轮开场必读）。判据：违反后不会往记忆/规则/判断里写假东西 → 不进 A 层 14 条；但它是每次说话都要的软偏好 → 放进 C:\\Users\\<user>\\.dsh\\memory\\identity.md 的「我怎么干活」并写清为什么",
-           "identity.md 每轮注入，每个字都付费，只放真正每轮都要的；搬多了等于把记忆库复制一遍",
-           "系统提示重投后那一行能看到新句子（本轮已验证）；行为验证=接下来两轮 reasoning 语言对得上"),
+          ("AD", "常驻硬规则放进 identity.md 还要绑到最小发生单元（每个 reasoning 块），不能只绑每轮开头",
+           "2026-12-02 实测「思考过程用中文」：5/5 记忆在全文注入的 37 条里、注入 7.2 万/16 万没被挤掉，但一整天 reasoning 几乎全英文——规则要在每轮必读的 identity.md。**2026-12-16 用户 m01359/m01434 定为真实需求、硬需求，并复盘第二版**：第一版只要求「每轮起手一句中文」，硬闸写入后第一个完整轮 turn16 仍只有 27.4% 中文（39 块里 32 块 FAIL）、turn17 52% FAIL，读完英文源码/日志就滑回英文；第二版改为非必要不英文、每个 reasoning 块与每次工具调用前后第一句中文、英文源只当数据、禁英文叙述句与「中文引子+英文正文」，阈值 PASS≥0.80/WARN≥0.65/FAIL<0.65。迁移判据：每次发生的行为规则要绑到最小发生单元，不能绑观察窗口的开头；验收必须按完整自然单元全量统计，禁拿尾段或跨轮切片自评。",
+           "identity.md 顶部「语言硬闸·最高优先级」每轮注入，每个字都付费，只放真正每轮都要的；搬多了等于把记忆库复制一遍",
+           "`python tools/lang_check/lang_check.py` 默认最近 3 个完整 turn 到 PASS（单块或 --last 切片不算数）；系统提示第一段能看到硬闸；行为验证看连续完整 turn 的占比，改后读数未验完前不宣布解决"),
         ],
   },
     {
@@ -2929,7 +3227,7 @@ PATH_OPTIONS = [
                   "400",
                   "404",
                   "地址错",
-                  "真URL", "sha256", "续传", "断点续传", "校验和", "完整性校验"),
+                  "真URL", "sha256", "续传", "断点续传", "校验和", "完整性校验", "下载器", "下载管理器", "下载软件", "下载神器", "IDM", "Mister Download Manager", "MisterDownloadManager"),
             "tools": "lab dl（下载唯一入口：选源->测速->判断->下并校验） / lab nettest（只测速不下载） / curl / npm registry",
         "routes": [
             ("AA", "要下任何东西：`lab dl <url…> [-o 路径] [--max-minutes N]`（三步一次做完）",
@@ -3021,6 +3319,22 @@ PATH_OPTIONS = [
              "2026-11-30 实测：猜的四个 URL 全 400/404（白折腾四轮），从 playwright 自己的 DEBUG=pw:install 日志里捞到真 URL 后 200；同一文件官方源 327 KB/s、npmmirror 镜像 10.5 MB/s，差 32 倍——三次判断里有两次本该在『看状态码』这一步就结束",
              "要先拿到真 URL（从工具自带 debug 日志捞，不能猜）；状态码对了还得有 Content-Length 才能估时间",
              "curl -sIL 先看 HTTP 状态码：4xx = 地址错，换源无用；2xx + content-length = 再测速率比源"),
+            ("AG", "网盘 / 视频站的直链：先找页面里的真实媒体地址，别走官方转存或下载接口（2026-12-13 lab douyin + GeZi 双证）",
+             "两条独立来源指向同一条判断：①lab douyin 不碰 yt-dlp 的 aweme API（要 a_bogus 签名，上游 2026-12-13 仍写着 TODO），"
+             "改用真浏览器读 document.querySelector('video').currentSrc，拿到 douyinvod.com 的签名 mp4 直链，"
+             "2.26 MB / 0.3 s 下完；②GeZi 四网盘下载器的卖点就是「免转存直链」——官方转存/下载要登录、占配额、常限速，"
+             "直链只受 CDN 限速。判据：要下一个「需要登录 / 转存 / 解析」的文件时，先问一句「页面里是不是已经有真实媒体 URL」"
+             "（video.currentSrc / 直链 / m3u8），有就直接用它，再考虑逆向签名或登录态",
+             "直链带时效签名（douyinvod 的 URL 会过期），拿到就尽快下；页面常要真浏览器渲染（纯 HTTP 只得空壳，2026-12-13 实测 72,914 B 里 play_addr 0 命中）；"
+             "有的 CDN 要 Referer/UA；视频站之外（网盘）仍要登录态，这条路线不解决账号问题",
+             "下载成功且实测字节数 == Content-Length；地址是 CDN 域名（douyinvod / 各家 OSS）而不是 API 域名"),
+            ("AH", "并发数按服务端拐点定，不是越大越快（2026-12-13 GeZi 实测四家不同）",
+             "GeZi 对四家网盘给的默认并发差 32 倍：夸克 512 / UC 256 / 阿里云盘 64 / 迅雷 16——是按各家服务端限流拐点实测出来的，"
+             "不是拍脑袋。反面参照：2026-11-22 ollama 8 并发 57 KB/s vs 单线程 16 KB/s，那是**总量限速**，加并发只是把同一根管子切细；"
+             "两条加起来说明「并发」要看瓶颈在哪：瓶颈在服务端单连接限流 → 加并发有效到拐点为止；瓶颈在总带宽 → 加并发无效。"
+             "判据：并发前先做 4/8/16 阶梯测速，吞吐不再涨的那个点就是拐点，超过只增开销与风控风险",
+             "拐点是服务端策略会变；同一服务对不同账号 / 时段 / IP 不同；本地 CPU 与磁盘也可能先到顶（分片合并、校验都要算）",
+             "阶梯测速能看到吞吐饱和点（曲线变平），而不是并发数线性涨"),
             ("AC", "第三方工具留了 .incomplete / .part 就以为能续传：先量「差多少字节」再决定从哪补",
              "接手的下载不是我们的代码在写，命名规则不可信——VoiceStudio 的 `model.safetensors.incomplete` 名字里带随机串，"
              "看着像断点，实际只差 26.8 MB 尾巴（2,310.0 / 2,336.8 MB）；"
@@ -3028,7 +3342,7 @@ PATH_OPTIONS = [
              "要能从官方 HEAD/GET 拿到 Content-Length 才能算差多少；对齐的不是同一个文件版本就白补",
              "补完 `Get-FileHash -Algorithm SHA256` 和远端一致；`.incomplete` 去掉、blob 进 snapshots 建硬链接"),
             ("AD", "给第三方工具设缓存路径前，先看它自己的目录布局，别把 HF_HOME 当任意目录用",
-             "VoiceStudio 的 models 目录不是 HuggingFace 缓存根——设 `HF_HOME=D:\\VS\\VoiceStudio\\models` 后 "
+             "VoiceStudio 的 models 目录不是 HuggingFace 缓存根——设 `HF_HOME=<VoiceStudio models 目录>` 后 "
              "`hf_hub_download` 在 `models\\hub\\` 下另开一套缓存，把已下完的 2.3 GB 重新下了一遍，"
              "跑到第 4 分钟才被发现并停掉",
              "要读懂那个工具自己的 `models--owner--repo/blobs`+`snapshots`+`refs/main` 结构才算真缓存",
@@ -3038,6 +3352,41 @@ PATH_OPTIONS = [
              "VoiceStudio 的 snapshots 目录就是这么接到 blobs 上的，省了 2.9 GB",
              "硬链接只能同盘（跨盘得用符号链接或真复制）；删一个不影响另一个，但改内容两边一起变",
              "`fsutil hardlink list <文件>` 看链接数；或两处 sha256 相等 + 磁盘可用空间没减少"),
+            ("AF", "GitHub release 大文件走镜像/代理：固定 Range 分片并行 + 每片独立重试，合并后对官方 digest（代理路径下别用单连接续传）",
+             "2026-12-12 实测 OfficeCLI win-x64 33,604,581 B：直连 26 KB/s、ghproxy.net 失败（HTTP 000 零字节）、gh-proxy.com 25 KB/s → 改 4 段固定 Range（每段 8,401,146 B，末段含最后一个字节）并行从 https://gh-proxy.com/<原始 asset URL> 拉，几分钟完成；合并后 sha256 = fe24634f…d102，与 GitHub API releases/tags/v1.0.164 里该 asset 的 digest 一致。同日 lab dl 探速两次 281 KB/s vs 21 KB/s（差 15 倍）→ 单次探速只能判「通不通」，判不了「多久」。社区经验（Ikalus1988/MisakaNet 的 github-release-large-asset-download-cn.md）：经代理的单连接断点续传会损坏文件（重试后文件反而变小），所以代理路径上放弃续传、改用固定分片",
+             "分片区间要自己算（末段含尾字节）；每片单独重试，绝不加 -C -；合并用二进制拼接后先比字节数；镜像可能返回 000/403/5xx，别只试一个源",
+             "合并件字节数 == 官方 asset size；sha256 等于 API 里 digest 去掉 sha256: 前缀；再跑一次 --version 或解压验证"),
+             ("AI", "磁力/种子/BT/ed2k 下载：用 lab gopeed（Gopeed web 版服务 + REST API，2026-12-13 已接入），不是 lab dl",
+             "lab dl 只做 HTTP（分段并发）；磁力/Torrent/ed2k 是 P2P 协议，要专门客户端。Gopeed（GopeedLab/gopeed，2026-12-13 查：29,821 stars、GPL-3.0、v2.0.0）全协议支持。GUI 桌面版在本机双击/管理员/命令行全部静默退出（exit 0 无窗口无日志，v2.0.0+5，已排除 Defender/MOTW/ACL）→ 改用官方 gopeed-web 包（纯 Go 118 MB）跑在 E:/Gopeed-Web，REST /api/v1/* 与 MCP /mcp 都通。lab gopeed 封装 start/stop/status/dl/tasks/clean。实测走 ghfast.top 镜像的任务 done，直连 raw.githubusercontent 卡 0%。",
+             "需要先 lab gopeed start（按需起服务，不常驻；DSH 启动不依赖它）；P2P 速度看做种；直连国外源可能卡，先试镜像",
+             "lab gopeed tasks 里任务 done 且下载目录有文件；磁力任务要有时效好的种子"),
+            ("AJ", "长下载 / 长命令必须 run_in_background，同步等会把整段对话挂住（2026-12-13 实测）",
+             "今天 lab dl 同步等 15 分钟（--max-minutes 30）——对话挂住、工具超时被系统取消，用户连问「卡了吗」「你还在吗」。"
+             "判据：任何预计 >30 秒的外部操作（下载/模型推理/批量处理）一律 run_in_background 拿 jobId，用 job_output(wait) 收；"
+             "同步调用只用于「几秒内能回」的只读命令。lab dl 已把默认 --max-minutes 改成 3（用户：5 分钟是极限、3 分钟是合理区间）",
+             "后台 job 也要有超时与放弃路径（job_kill），不然「后台跑」变成「永远跑着没人看」；job 输出走 job_output 按需读，别刷屏",
+             "长任务开始时立刻有 jobId；对话期间能继续干别的；job 完成后 job_output 拿到完整结果"),
+            ("AK", "查 GitHub release 别只看 setup.exe：列全 assets，找 web/portable/CLI 变体（2026-12-13 Gopeed 实测）",
+             "Gopeed v2.0.0 的 30 个 assets 里有 gopeed-web-v2.0.0-windows-amd64.zip（纯 Go 服务端 118 MB，REST+MCP 都通）——"
+             "一开始只盯着 setup.exe，GUI 版装了 20+ 分钟起不来（Flutter 静默退出）；换 web 版 2 分钟跑通。"
+             "判据：要装一个开源工具时先列全 release assets，看有没有 web/portable/CLI 形态——「能跑的服务端」比「完整的桌面 GUI」更值得先试",
+             "并非所有项目都提供非 GUI 变体；zip/portable 可能装的是同一个 NSIS 安装器（Gopeed 的 windows zip 就是），解压后先看 exe 大小/版本再判断",
+             "选中的变体能独立启动、有 API/CLI 入口（或 --help）；GUI 版装了起不来就不要再死磕它"),
+            ("AL", "下载器视频「比IDM快 / 满速 / 永久免费」：先核真身与官方基准是不是回环；有独立 CLI 才可能对 agent 有用（2026-12-18 Mister Download Manager 吸收）",
+             "Mister Download Manager（anefzaoui/misterdownloadmanager，Rust、GPL-3.0、2026-10-29 建、2026-12-14 v0.6.0；12-18 API 实测 ★25,453 / fork 2,103 / open issues 82）真身与功能都有 README/官方文档支撑：分段并发、镜像、站点规则、限速、yt-dlp/HLS/DASH、磁力、计划任务；首行自称 Downloads faster than IDM. Free, forever. 但官方基准是本地 labserver 回环 7 场景×7 次，不是公网；视频标题/口播的「100MB/s」「300 兆宽带接近带宽极限」不是官方数据，也不是我们的实测。"
+             "适用任何下载器推荐/测速视频：web_search 猜产品名→GitHub API 查创建/推送/星/release/issues→读 README 的 benchmark 细节（loopback/本机测试服字样）和平台成熟度（早期未签名）→查非 GUI 入口（独立 CLI / local API / MCP）。"
+             "本机现役：lab dl = HTTP 分段并发 + 8MB 落盘测速选源；lab gopeed = 纯 Go web 版本地服务，HTTP/磁力/ed2k 走 REST（端口 9999）。Mister 未安装、CLI/MCP 未实测，只归「知道」。",
+             "边界：Mister 的 MCP 只是桥梁，操作运行中的 app（需开自动化 API，本地 token 保护）；独立 CLI 可不带 app 下载文件/种子/视频并以 JSON 报进度，但得另装 39.2MB 的未签名早期版（Windows SmartScreen 会拦）。我们公网线路、服务端限速、并发拐点与官方回环数据不同；下载仍先 lab dl / 已有 Gopeed，不要为了『更快』新装，只有真实大文件/种子任务且现役确实慢到值得时才考虑试 portable 并先问。",
+             "复核：`lab dl <官方 release> --probe-only` 只证明源速，不证明 Mister 更快；要立论必须同一公开文件、同一网络、同时间段对比 Mister CLI vs lab dl / gopeed 的落盘字节与实测耗时；未对比前只写「官方自述 / 未实测」"),
+            ("N", "网络不通先分「系统代理 vs TUN」：系统代理只是一条通知，命令行/后台进程/游戏不读它（2026-12-16 抖音吸收）",
+             "系统代理 = 在系统网络设置里写一个代理地址，软件要自己主动读（Chrome 读、多数桌面软件读）；三类不读："
+             "①UWP/微软商店（AppContainer 沙盒隔离）②命令行/终端/后台进程（Linux 移植软件；很多软件的独立下载器进程也不读；"
+             "环境变量 HTTP_PROXY 不配就直连失败）③联机游戏和语音（UDP 流量，系统代理只支持 TCP/HTTP）。"
+             "TUN 模式 = 建虚拟网卡接管整机流量（IP 层，UDP 也走）；但 **TUN ≠ 全局代理**——TUN 只管「进门规则」，还要看代理软件里是规则模式还是全局模式"
+             "（开 TUN 反而全机断网 = 全局模式/规则错误）。判据：浏览器通但 Python/Node/git/lab dl 不通 → 先查 env HTTP(S)_PROXY 或 Windows 注册表 "
+             "ProxyEnable；要给 CLI 走代理就设 HTTPS_PROXY 或开 TUN，别把「系统代理」当全局",
+             "这是网络层科普视频（未在本机实测代理场景）；开 TUN 会接管全机流量，别为了一个 CLI 请求就长期开",
+             "能说出「哪类进程读系统代理 / 哪类不读」+ 用一条判据（env/注册表）定性，而不是反复换源"),
         ],
     },
     {
@@ -3139,6 +3488,10 @@ PATH_OPTIONS = [
              "构建目录放在父仓库内部时（如 E:\\DS公作区\\.tmp\\<构建目录>），一旦它的 .git 被删坏，git 会向上找到父仓库 root——`git status` 显示 `../../dsh-env-doctor/...` 这种路径就是回退信号，此时 `git reset --hard` / `git clean -xdf` 会直接作用到父仓库，数据丢失级。修法：每次 git 操作前先 `git rev-parse --show-toplevel` 校验等于本目录，不等就重建 .git 或退出",
              "多一条校验；Windows 上 git 对象是只读的，`shutil.rmtree` 报 `WinError 5`，想「删了重建」走不通，得 `attrib -r -h -s .git\\*.* /s /d` + `rd /s /q .git` 强删，或改走 `git fetch + reset --hard origin/main + clean -qxdf`",
              "`git rev-parse --show-toplevel` 的输出 == 构建目录本身；`git status --short` 里一旦出现 `../` 开头的路径，就说明已经回退到父仓库，立刻停手"),
+            ("J", "删了 .git/index.lock 又立刻重现：先看 fsmonitor / untrackedCache，不是有鬼进程",
+             "2026-12-14 实测：五件套锁（index/HEAD/packed-refs/AUTO_MERGE/objects-maintenance）全是同一秒的空文件、GIT_PROCS=0、FileStream 测 LOCK=FREE；删完 1.2 秒内锁不复现，但 lab commit / git commit 一跑就报 index.lock exists。改用 `git config core.fsmonitor false` + `git config core.untrackedCache false`，再删锁立刻 commit，一次成功（7721426）。根因：index 刷新（fsmonitor / untracked cache）会在 commit 前重建 index.lock，删锁窗口太短抢不过；它不看命令行 -c 参数，要落到 .git/config 才生效",
+             "只对「真没人占用」成立——先 FileStream 测 FREE 再删；锁被真实进程持有时删了会丢写",
+             "`git fsmonitor--daemon status` + FileStream 测 FREE + 删锁后 1 秒不复现，三条都中才走这条路；commit 成功且 git log -1 的 sha 对得上"),
         ],
     },
     {
@@ -3650,11 +4003,12 @@ PATH_OPTIONS = [
                   "热生效",
                   "要重启吗", "要不要重启", "需不需要重启",
                   "配置不生效",
-                  "界面没变化",
+                  "界面没变化", "汇总行", "汇总数字", "统计数字", "数字对不上",
                   "是否生效",
                   "热加载",
                   "改完生效",
-                  "源码改动",),
+                  "源码改动", "卡顿", "主线程", "风扇狂转", "界面卡", "界面慢",
+                  "手机", "远程连接", "远程访问", "二维码", "设备配对", "web 服务", "局域网", "dsh web"),
             "tools": "cordis.patch.yml（改配置） / env_doctor（查状态） / lab config（读配置）",
         "routes": [
             ("A", "先查 profile 的 cordis.patch.yml 里 ui-* 覆盖项",
@@ -3687,7 +4041,43 @@ PATH_OPTIONS = [
               "2026-12-02 侧边栏「打开」菜单第一项是 Microsoft Clipchamp（默认）。源码：dsh/node_modules/@deepseek-ai/dsh-client-ui-open-in-app/lib/client.js 调 ctx.remote.session.workspacePathApplications({path})，取回 [{id,name,default}]，UI 只按 default 打「（默认）」；顺序来自 HKCR/.flac/OpenWithProgids 第一项。Windows 三层：HKCU/.../FileExts/.flac/UserChoice 只管双击、HKLM/Software/Classes/.flac 是 WMP、HKCU/Software/Classes/.flac 空着——改最后一层才影响菜单。写媒体播放器的 ProgId AppXqj98qxeaynz6dv4459ayz6bnqxbyaqcs 后用户目视确认「（默认）变成媒体播放器」",
               "改注册表影响全系统关联；ProgId（AppX…）随应用升级可能变，改完要回读；侧边栏「无法预览」是另一个插件（documentpreview 不支持音频）的事，别跟菜单默认项混一起",
               "改的是 HKCU/Software/Classes/.<ext> 的默认值且回读一致；不改 UserChoice；用户点开菜单看到的「（默认）」与预期一致"),
-
+            ("G", "界面卡顿 / 主线程占用高 → 先查无限循环动画，用 CSS 注入冻结（2026-12-06 从 dsh-perf-freeze 吸收，外部资料未本机验证）",
+             "①先在 DevTools Performance / React DevTools 里找「无限循环 animation」；②若动画只是装饰、暂停不影响功能，向 document.head 注入一段 <style> 把 animation-play-state 置 paused（或替换 keyframes），零依赖、零网络请求；作者实测 DSH 主线程占用 34.8%→2.3%；③别写 JS 监听/轮询（每帧检查更耗 CPU）；④根治=找到动画来源（哪个插件）关掉或改成条件触发",
+             "这是临时缓解不是修复；只对装饰性动画成立，暂停会让加载/进度/状态提示失效的不能动；本机未验证 dsh-perf-freeze 的实际效果，先小范围试再全局上",
+             "DevTools Performance 里主线程占用明显下降、滚动/输入不卡；或用户反馈「不卡了」——没验证前不说「修好了」"),
+            ("H", "DSH 卡顿 / 内存高 → 先 8 秒采样各进程 CPU，区分 renderer / GPU / desktop-host（2026-12-06 实测）",
+             "①`Get-Process -Name \"DeepSeek Harness\"` 取两次（间隔 8 秒）的 CPU 差值 ÷8 = 单核百分比；②`Get-CimInstance Win32_Process -Filter \"Name='DeepSeek Harness.exe'\"` 看 CommandLine 的 `--type=renderer` / `--type=gpu-process` / `desktop-host` 分清角色；③判据：renderer+GPU 持续 >50% 单核 = 有持续渲染，空闲应个位数；④内存构成实测（2026-12-06 总 ~2.8GB）：renderer 841MB（长会话 DOM 大头）+ 语音服务 490MB + desktop-host 423MB + GPU 241MB",
+             "采样时界面正在渲染流式输出，CPU 会虚高（2026-12-06 因此误判过一次，要测空载得在无输出时采）；renderer 内存高多半是长会话 DOM 不是插件异常；语音服务在用户语音输入路径上不能关",
+             "能指出「哪个 PID 是什么角色、占多少单核百分比、内存多少」，并给出「重启释放 vs 开新会话长期低」的判断；没数据前不说「有泄漏/有动画」"),
+             ("J",
+              "界面文案一直是英文 / 该翻译的没翻译 → 先查查表键名格式（kebab vs camel），不是「没做翻译」",
+              "2026-12-14 实测（dsh-mcp 0.6.40）：`diagnosticText(code, text, t)` 用 `diag_${code}` 直接拼键，"
+              "但 host 给的 code 是短横线式（`entry-failed`、`auth-401`），locale 里的键是驼峰式（`diag_entryFailed`、`diag_auth401`）→ 查不到 → 静默回退英文兜底文本。"
+              "15 条诊断从 0.6.37 起一直显示英文，界面上看起来「正常」（有文字、内容也对），所以没人发现。"
+              "修法：`code.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())` 转成驼峰再拼键，一次补全所有键。"
+              "同类形状：配置项名写错→静默用默认值、环境变量名拼错→读不到、i18n key 拼错→显示原文，共同点是「有兜底」把错误吞掉了",
+              "只对「查表 + 有兜底」的写法成立；没有兜底时会直接报错（反而好查）。兜底文本恰好是英文/合理文案时最容易漏——因为界面上不显眼",
+              "能指出「键名格式与来源不一致」并改成转换；判据 = 改完界面显示目标语言，且兜底分支不再被走到"),
+             ("K",
+              "汇总行 / 统计数字与单项卡片对不上 → 查状态枚举是不是漏了一态",
+              "2026-12-14 实测（dsh-mcp 0.6.40）：MCP 面板 `summarizePanel` 只数 `badge===\"connected\"`（已连接）和 failed/exhausted（错误），"
+              "未上报的行（badge `unknown`）两边都不计入 → 汇总显示「服务器 2 台：已连接 0，错误 0」，读起来像两台全挂，而实际 67 + 78 个工具都在跑。"
+              "修法：加 `unreported` 计数，模板改成「只拼非零项」（未上报 2 / 已连接 1，未上报 1），汇总行与卡片徽章永远一致",
+              "只对「状态枚举 ≥3 种、汇总只处理了其中两种」的统计成立；两态（开/关）不会漏。数字对不上时先看枚举定义，别先怀疑数据源",
+              "汇总各分量之和 == 总数（或明确说明哪些类别不计入），且汇总行与单项卡片对同一项给出同一结论"),
+            ("I",
+             "界面还挂着旧错误、但后端已经修好 → 先点那个页面的「刷新」按钮，别判「要重启」",
+             "2026-12-13 实测：dsh-mcp 补上漏掉的 icon.svg 后，插件页仍显示红字「包元信息错误：Plugin metadata for @un10086/dsh-mcp: ENOENT lstat …/icon.svg」，"
+             "而 host 侧 plugin_manager 已无 error 字段（version/enabled/rows 全对）。切页、重开插件页都不重拉；点插件页右上角「刷新」，红字当场消失，不用重启。"
+             "判据：host 数据已经正确、只有界面显示旧值时，问题在「前端 store 缓存」，不在插件本身。",
+             "只对「前端缓存」成立的显示层问题有效；plugin_manager 自己也报错时是真问题不是缓存。"
+             "另：桌面自动化点不到 WebView 里的按钮 ≠ 那个按钮没用，别把自己的能力边界当成功能边界",
+             "刷新后旧错误消失、且 plugin_manager 返回无 error；两条同时成立才算修好"),
+            ("L",
+             "要手机或别的设备连这台 DSH：起 web 实例 `dsh --profile web --host <本机局域网IP> --port 8080 --public-url http://<IP>:8080 --no-open`，把带 token 的链接给手机浏览器",
+             "2026-12-14 实测：`dsh.cmd --profile web --host <本机局域网IP> --port 8080 --public-url http://<本机局域网IP>:8080 --no-open` 在后台起；启动输出 `dsh web: http://<ip>:8080/?token=...`；无 token GET 401、带 token 303 跳转。webserver row 拒绝通配地址（host 必须是具体 IPv4/6）；「远程连接」设置面板在 Desktop 窗口隐藏（dsh-client-remote-connection README 原文），只在 web 页面里有。web profile 是干净版（bundles 只有 @deepseek-ai/dsh-base + dsh-web-app，无 desktop 的 32 插件/记忆/技能）。手机实测打不开（手机开热点、电脑连手机热点同网络、本机 401/303 都正常）——未查明是 Windows 防火墙入站还是热点隔离，用户放弃。",
+             "必须同一个局域网（手机热点也算）；防火墙要放行端口；别改 desktop 实例的 webserver（Desktop 靠 127.0.0.1，改 host 可能连不上），另起 web 实例；token 在 URL 里，别外传",
+             "判据：手机浏览器真的打开页面才算通；本机带 token 能 303 不算通"),
         ],
     },
     {
@@ -3831,6 +4221,16 @@ PATH_OPTIONS = [
                   "robocopy", "U 盘", "随身携带", "列清单"),
         "tools": ("pwsh", "D:/work/tools/trash.ps1"),
         "routes": [
+            ("T", "U 盘 /MIR 同步结果解读：robocopy=11 与文件数差都不是故障",
+             "`sync-self.ps1 -To G:\\` 后看到 `~\\.dsh 有问题（robocopy=11）` 先看失败项文件名——"
+             "这次是 `browsers\\douyin\\Safe Browsing\\Url*.store`，U 盘实例浏览器占用、/MIR 想删删不掉，"
+             "占用反而保住了 U 盘实例自己的数据；文件数差 = 脚本排除的 `cache`+`.tmp`"
+             "（2026-12-04 本地 170,188 vs U 盘 133,828，差 36,360）；exFAT 上 git 报 `dubious ownership` "
+             "是「文件系统不记录 owner」，`git config --global --add safe.directory <路径>` 一次即可",
+             "robocopy 退出码是位掩码（1=复制 2=EXTRA 8=失败），11 只是有失败项，必须看具体文件名；"
+             "sessions 是并集（/E 只增不删）不是镜像",
+             "`memories.json` 两边 sha256 一致；U 盘 `git -C G:\\workspace\\repos\\dafeiyu-lab log --oneline -1` "
+             "等于本地 HEAD"),
             ("A", "先算账：哪些目录真占地方，别凭印象",
              "`Get-ChildItem <盘>:\\ -Directory -Force -EA SilentlyContinue | ForEach-Object { "
              "[PSCustomObject]@{N=$_.Name; MB=[math]::Round((Get-ChildItem $_.FullName -Recurse -File "
@@ -3886,7 +4286,7 @@ PATH_OPTIONS = [
             ("H", "便携包：带走的是「脑子」约 2.9 GB，不是 22 GB 工作区 / 54 GB 全家桶",
              "2026-12-02 实测：工作区去掉 ComfyUI/models/第三方软件/缓存/旧备份后 **1.66 GB / 34,337 文件**，"
              ".dsh 核心 414 MB（其中 memory 只有 **4.4 MB / 31 文件**——「三秒记忆」是 4.4 MB，不是早先记的 35 MB），"
-             "installer\\app 811 MB 作参考。**`prepare.ps1` 的排除表必须显式列出** tools\\i23d(8.2 GB)/blender/ffmpeg/git/scrapling-venv/ocr-venv312、"
+             "installer\\app 811 MB 作参考。**`prepare.ps1` 的排除表必须显式列出** tools\\i23d(已删 2026-12-12)/blender/ffmpeg/git/scrapling-venv/ocr-venv312、"
              "models(3.9 GB)、.cache(3.4 GB)、备份(1.5 GB)、Open Design、edge-bill-profile、.edge-debug，否则会拷 22.3 GB / 95,917 文件（exFAT 小文件慢到不可用）",
              "DSH 本体/运行时/ComfyUI 环境仍要重装；真实换机装配没验过（只有 DryRun 和本机→U 盘拷贝）",
              "新机跑完 bootstrap.ps1 后：lab selfcheck 全绿 + 能说出昨天的对话内容 + 记忆条数与源机一致"),
@@ -3984,7 +4384,17 @@ PATH_OPTIONS = [
                   "装工具", "装新工具", "新工具", "装之前", "买之前",
                   "有没有现成的", "现成的", "重复建设", "已经有了", "工具选型",
                   "选工具", "用哪个", "有没有更好的",
-                  "试一下", "DDIA", "原著", "原版书", "翻译版", "中文翻译", "读原版", "知识形状", "星形域", "本质点", "独立线", "知识管理"),
+                  "试一下", "DDIA", "原著", "原版书", "翻译版", "中文翻译", "读原版", "知识形状", "星形域", "本质点", "独立线", "知识管理",
+                  "因地制宜",
+                  "一成不变",
+                  "变通",
+                  "刻舟求剑",
+                  "换打法",
+                  "换个打法",
+                  "按情况来",
+                  "灵活应变",
+                  "局面变了",
+                  "条件变了",),
         "tools": ("D:/work/自进化/路线图.md", "D:/work/学习计划", "lab tier"),
         "routes": [
             ("A", "先定「学完要能交付什么」，再找资料",
@@ -4078,6 +4488,10 @@ PATH_OPTIONS = [
              "2026-12-02 定「正常调」（主声音 1.1× + 尾巴淡出 0.35 s + 静音 0.40 s）时的落点选择：写进 tools/say.py 顶部常量（DEFAULT_SPEED / TAIL_FADE / TAIL_PAD），不是 README 的「建议参数」，也不是每次 `--speed 1.1 --fade 0.35`。判据：**默认值才会被执行；建议值会被忘；每次手打的参数等于没固化**。与同域 L 的区别：L 是把能力封装成命令，这条是把用户偏好封装成默认",
              "写死之后临时改要显式传参（--speed 1.0 --no-tail），这是有意的——常态走默认、异常走参数；但默认值一旦被用户否掉，要记得三项一起改，否则出现半套默认",
              "不传任何参数跑一次，产出就是「以后都这样」的那一组；README 写的数字与源码常量逐项对得上（grep DEFAULT_SPEED / TAIL_FADE / TAIL_PAD）"),
+            ("N", "因地制宜：做法也有前提；把成败写成「局面→做法」的条件句，别把上一把的出装焊成永远",
+             "知识只有在前提下成立（mem_mvrthu4w），做法也一样：同一个做法在队友、对手、资源、约束变了之后可能从最优变成送。用户 m05359/m05363 王者 1800 局：东皇纯法输出被对面多控打不动→改半肉出不死鸟之眼，承伤25%、输出17%、评分11.4银牌MVP翻盘；他自己总结「因地制宜，不能一成不变」，并要求吸收。做法：①换之前先读局（哪些前提变了：对手/队友/资源/硬件/时间）②从已有牌里换打法而非硬扛③记心得时写成「在X下用Y / Y在Z下会失效」，不写成「以后永远Y」。",
+             "容易滑成两个极端：要么把一次成功当万能公式（教条），要么无原则地每把乱换（墙头草）。边界：前提没变就坚持现有做法；要有信号才换——原做法连续失效、关键前提变量变了、或有新硬证据。换法也要可以小步试、留回退，不是推倒重来。",
+             "下一回写出经验/规则时，能说出它在什么条件下成立、什么条件下失效；面对「上次这么做成了」的惯性，能指出这次局面里哪一项前提变了、据此换没换做法"),
         ],
     },
     {
@@ -4132,7 +4546,17 @@ PATH_OPTIONS = [
                   "渐进披露", "指针", "领头词", "文档手艺", "写作规范", "规则没生效",
                   "更容易执行", "更好执行", "执行率", "规则改",
                   "索引表", "正文清单", "声称有", "散落", "归位", "结构乱", "两套流程", "并排", "错位", "合并流程", "步骤落空", "接线",
-                  "容器词,事件词,躯体,渡口,一次性过程,存档",),
+                  "容器词,事件词,躯体,渡口,一次性过程,存档",
+                  "GPT-6.3 Astra",
+                  "GPT-6.3",
+                  "Astra 提示词",
+                  "提示词最佳实践",
+                  "删宽泛指令",
+                  "删旧规则",
+                  "规则精简",
+                  "提示词精简",
+                  "Independent judgment",
+                  "Code-driven animation",),
         "tools": "无专用工具：edit（SKILL.md / 记忆正文）+ lab selfcheck（改完验）+ lab fact（数字复核）",
         "routes": [
             ("A", "正向优先：先写目标状态，禁令只留给硬红线，且禁令后紧跟正向目标",
@@ -4180,6 +4604,31 @@ PATH_OPTIONS = [
              "知识吸收七步 2026-12-01 拆散挂到四阶段后，①⑤⑦ 有机械闸（lab pre / lab sync / lab claims），②③④⑥ 只靠自觉。当天实测：第④步补路线库差点漏——我写完才发现「这算不算学到的东西」，回头才补的路线 J。**有位置只保证「想起来时有地方放」，不保证「会被想起来」。**",
              "纯提醒型步骤（如「留意用户情绪」「保持语气自然」）本来就不该有闸，靠自觉是对的，不要硬造一个闸",
              "给每一步写出「它不跑，哪条命令会红」；答不出红在哪的，就不是闸是建议——别在文档里写成「必须」"),
+            ("L", "GPT-6.3 Astra 提示词先做减法：一次删一条宽泛旧指令、同任务同推理档对照；要调行为再补官方 Codex 摘录",
+             "官方《Using GPT-6.3》主打：从现有 prompt 起，逐条移除格式/编码风格/前端设计的宽泛指令，保留约定/设计需求/输出格式，用生产同档 reasoning 在同任务上比较；仍要调具体行为，再用 Independent judgment / Task completion / Progress updates / Writing for others / Code-driven animation 五段摘录作起点。",
+             "前提是 GPT-6.3 Astra（模型专属指南，不直接套别的模型）；必须逐条同任务对照，不能为短而删；安全/架构/格式要求要留。官方页 403，本次靠搜索摘要+两家独立转引核对；未在 Astra 实测、未据此改我自己的提示。",
+             "说 GPT-6.3 Astra 提示词/删旧规则能命中域43 L；以后真用 A/B 对照删减 prompt 后，结果写 lab log，不把未测的删除当成功。"),
+        ],
+    },
+    # 2026-12-14 新增域：GetOffer skill（beautfulmt/GetOffer，v1.10.0，47 星，无 LICENSE）
+    # 用户 m08068 发抖音视频「0实习&校招求职难？AI带你走通求职全路径」要求走知识吸收流程。
+    # 场景是真任务：用户 2027 届校招生，求职方向 AI 应用落地岗。
+    {
+        "domain": "求职 / 简历 / 面试",
+        "words": ("求职", "简历", "改简历", "写简历", "投简历", "面试", "模拟面试", "面试复盘", "面试准备",
+                  "校招", "春招", "秋招", "实习", "JD", "岗位描述", "匹配度", "自我介绍", "求职动机",
+                  "招聘", "offer", "海投", "方向版", "HR面", "一面", "二面", "终面", "群面",
+                  "getoffer", "get-offer", "求职辅导", "面试录音", "复盘录音", "一面二面"),
+        "tools": "已装 get-offer skill（C:\\Users\\<user>\\.dsh\\skills\\get-offer，v1.10.0，beautfulmt/GetOffer）；先 tools.skill({name:'get-offer'}) 加载，按它 SKILL.md 的路由表读对应 reference；PDF 导出 scripts/build_resume_pdf.py 需本机 Chrome/Edge",
+        "routes": [
+            ("A", "校招生写改简历、按 JD 定制、面试准备/模拟/复盘 → 先加载 get-offer skill，按它 SKILL.md 的「模块与按需读取」路由表只读对应 reference",
+             "GetOffer 是 6 模块闭环（简历撰写→JD 定制→面试准备→模拟面试→面试复盘→回写简历），一个 SKILL.md 15,912 B 外加 14 个 references 按意图路由；共享经历库落盘在 ~/get-offer-data/（profile.md/progress.md）；PDF 有 6 套样式 + 可编辑 docx",
+             "2026-12-14 装的是 v1.10.0，仓库无 LICENSE（个人自用可以，不能再分发）；脚本依赖本机 Chrome/Edge/Chromium 做 PDF 渲染；面试录音转写走工具现有能力（skill 不自带引擎，不传第三方转写前要用户同意）",
+             "tools.skill({name:'get-offer'}) 能 load 到 SKILL.md，且用户描述里含简历/JD/面试等词时被触发"),
+            ("B", "帮用户写简历或面试材料时，数字必须有用户原话或已确认事实来源；示范答法与用户真实经历分开，不混进简历",
+             "GetOffer 的 truthfulness.md 规则（2026-12-14 从 SKILL.md 规则 1-2 读到）：数字只来自用户原话或由已确认事实推算并记依据；教学示范、导师改写的答法、模拟面试表现都不算用户经历，不进经历库；数字缺失写 [待确认：…] 去问，可选数字写真实动作和产物，不自己估",
+             "和我的「不编造 / 引用带出处」同构——这条不只管简历，任何替用户写个人材料（简历/自荐信/申请）都适用",
+             "写完一份简历，每个数字都能指回用户的一句原话或一处依据记录"),
         ],
     },
 ]

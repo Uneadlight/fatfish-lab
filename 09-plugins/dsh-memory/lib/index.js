@@ -197,13 +197,14 @@ function mergeDbs(disk, mine) {
 }
 
 const MAX_INJECT = 12; // 基础注入条数；5/5 关键记忆不受此限（见 renderInjection）
-// 注入字符预算：默认 160000；短会话模式（DSH_MEMORY_SHORT_SESSION=1）降到 6000，
+// 注入字符预算：默认 320000；短会话模式（DSH_MEMORY_SHORT_SESSION=1）降到 6000，
 // 也可用 DSH_MEMORY_CHAR_BUDGET 直接指定（下限 2000 防止被误设成 0 把关键记忆也挤掉）。
 // 2026-10-27 用户拍板：9000 → 14000。2026-10-28：14000 → 18000。
 // 2026-10-29 第三次：18000 → 30000（加 4/5 保底）。
 // 2026-10-29 第四次（用户："直接扩到6万翻倍"）：30000 → 60000。
 // 2026-11-02 第五次（用户："翻倍吧，不差那点钱"）：60000 → 120000。
 // 2026-11-23 第六次（用户："可以在净化的前提下提高预算"）：120000 → **160000**。
+// 2026-12-14 第七次（用户 m09082「阈值再翻倍一下，其他相对应的都翻倍一下，留的余地多一点」）：160000 → **320000**；env_doctor 5 条线、mem-maintain 3 条线同步 ×2。
 // 这次不是"再翻倍"，是**先净化再加**：0.6.19 让 rule/preference 等硬约束全量注入（113 条 / 109,531 字 / 91.3%），
 // 先把三条可合并/可压缩/可移出 core 的记忆净化掉（省约 2.4K 字），再把预算抬到 160K，
 // 目标是让"硬约束全量注入"在 111 条时占约 68%，给未来几十条新规则留出余量，而不是**每加一条就逼近红线**。
@@ -215,7 +216,7 @@ const CHAR_BUDGET = (() => {
   const env = Number(process.env.DSH_MEMORY_CHAR_BUDGET || 0);
   if (Number.isFinite(env) && env >= 2000) return env;
   const short = String(process.env.DSH_MEMORY_SHORT_SESSION || "").toLowerCase();
-  return ["1", "true", "yes", "on"].includes(short) ? 6000 : 160000;
+  return ["1", "true", "yes", "on"].includes(short) ? 6000 : 320000;
 })();
 // 4/5 的保底追加空间：5/5 再膨胀也要给 4/5 留这么多，否则"5/5 全量"会静默把 4/5 挤成 0（2026-10-29 实测踩到）。
 // 2026-10-29 随预算翻倍从 12000 提到 20000；2026-11-02 预算再翻倍，同步提到 40000。
@@ -351,6 +352,43 @@ function findDuplicate(memories, content) {
     if (shorter.length >= 20 && longer.includes(shorter)) return { memory: m, kind: "similar" };
   }
   return null;
+}
+
+/** 相似记忆检测（2026-12-13，用户 m03826 定「写记忆前先比对」）：防同一主题写两条的臃肿。
+ *  实测（509 条）：字符级相似度抓不到所有语义重复（互补型的 contentJ 只有 0.16–0.21），
+ *  但能抓住两类：①标题几乎相同（titleJ ≥ 0.55）；②标题近似且标签高度重叠（titleJ ≥ 0.35 且 tagIntersect ≥ 3）；
+ *  ③内容高度相似（contentJ ≥ 0.45）。只警告不拒绝——拒绝会让我为了绕过它干脆不存（栅栏令牌教训）。 */
+function grams2(text) {
+  const t = normalizeForDedupe(text);
+  const set = new Set();
+  for (let i = 0; i + 1 < t.length; i++) set.add(t.slice(i, i + 2));
+  return set;
+}
+function jaccard(a, b) {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return inter / (a.size + b.size - inter);
+}
+function findSimilar(memories, content, tags) {
+  const target = String(content || '');
+  const gt = grams2(target.split(/\n/)[0].slice(0, 80));
+  const g = grams2(target);
+  const myTags = new Set((Array.isArray(tags) ? tags : []).flatMap((t) => String(t).split('/')));
+  const out = [];
+  for (const m of memories) {
+    if (m.deprecated) continue;
+    const c = String(m.content || '');
+    if (!c) continue;
+    const titleJ = jaccard(gt, grams2(c.split(/\n/)[0].slice(0, 80)));
+    const contentJ = jaccard(g, grams2(c));
+    const mTags = new Set((Array.isArray(m.tags) ? m.tags : []).flatMap((t) => String(t).split('/')));
+    let tagHit = 0;
+    for (const x of myTags) if (mTags.has(x)) tagHit++;
+    if (titleJ >= 0.55 || (titleJ >= 0.35 && tagHit >= 3) || contentJ >= 0.45) out.push({ memory: m, titleJ, contentJ, tagHit });
+  }
+  out.sort((a, b) => b.titleJ + b.contentJ - (a.titleJ + a.contentJ));
+  return out.slice(0, 3);
 }
 
 function fmtOne(m) {
@@ -524,6 +562,9 @@ function fmtDigest(m) {
  *  这比「只给 pinned 全文」稳——pinned 里混着 ~60 条老 4/5 的豁免标记，不是精选名单。 */
 const SHORT_FULL_MAX = 400;
 const LONG_DIGEST_CHARS = 150;
+// 2026-12-17 每轮注入减重：默认长条目降为一行索引（标题+id），不再给 150 字截断摘要；
+// DSH_MEMORY_LONG_DIGEST=1 仅作回滚旧行为；horizon=short 的近期任务记忆仍全文。
+const LONG_DIGEST_ENABLED = process.env.DSH_MEMORY_LONG_DIGEST === "1";
 
 // 时效维度（horizon，2026-11-24 v0.6.21 加）。
 // 起因：用户发来一份「记忆系统 v4 四层架构」方案，我判断只吸收一样——**时效**。
@@ -688,10 +729,12 @@ function computeInjection(ordered) {
   const digestFours = [];
   const hiddenByBudget = [];
   let usedChars = fivesChars;
+  const digestLongEntries = DIGEST_FOURS && !LONG_DIGEST_ENABLED ? [] : longEntries;
+  const demotedLongEntries = DIGEST_FOURS && !LONG_DIGEST_ENABLED ? longEntries : [];
   if (DIGEST_FOURS) {
-    // 长条目优先排前面（规则类），再排索引段，读起来是「摘要 → 目录」两段
-    for (const m of longEntries) digestFours.push({ m, long: true });
-    for (const m of rest) digestFours.push({ m, long: false });
+    // 2026-12-17：默认长条目进一行索引段（不再有截断摘要段）；显式回滚时才给长摘要。
+    for (const m of digestLongEntries) digestFours.push({ m, long: true });
+    for (const m of [...demotedLongEntries, ...rest]) digestFours.push({ m, long: false });
     usedChars += digestFours.reduce(
       (n, d) => n + (d.long ? fmtDigestLong(d.m) : fmtDigest(d.m)).length + 1,
       0,
@@ -715,7 +758,7 @@ function computeInjection(ordered) {
   return {
     shown: [...fives, ...shownFours],
     digest: digestFours,
-    longCount: longEntries.length,
+    longCount: digestLongEntries.length,
     report: {
       chars: 0, // 由 renderInjection 在拼完表头/尾行后回填（这才是真正进 prompt 的字符数）
       bodyChars: usedChars, // 被预算约束的"正文"字符数（不含表头/尾行固定开销）
@@ -724,7 +767,8 @@ function computeInjection(ordered) {
       budget: CHAR_BUDGET,
       fives: { count: fives.length, chars: fivesChars },
       horizon: { short: shortHorizon.length, chars: shortChars },
-      longEntries: longEntries.length,
+      longEntries: digestLongEntries.length,
+      demotedLong: demotedLongEntries.length,
       fours: {
         count: fours.length,
         resident: residentFours.length,
@@ -1122,8 +1166,8 @@ function renderInjection() {
     report.horizon.short > 0
       ? `全文注入 ${shown.length} 条（≤${SHORT_FULL_MAX} 字的短规则 + ${report.horizon.short} 条短期记忆 horizon=short）`
       : `全文注入 ${shown.length} 条（≤${SHORT_FULL_MAX} 字的短规则）`,
-    `另有 ${longItems.length} 条长条目只给前 ${LONG_DIGEST_CHARS} 字摘要`,
-    `其余 ${indexItems.length} 条给一行索引（4/5 ${midCount} 条 + 3/5 及以下 ${lowCount} 条，正文一律按需检索）`,
+    ...(longItems.length > 0 ? [`另有 ${longItems.length} 条长条目只给前 ${LONG_DIGEST_CHARS} 字摘要`] : []),
+    `其余 ${indexItems.length} 条给一行索引（含 ${report.demotedLong ?? 0} 条长条目已降为索引；4/5 ${midCount} 条 + 其他 ${lowCount} 条，正文一律按需检索）`,
   ];
   if (report.fours.hidden > 0) {
     notes.push(
@@ -1579,7 +1623,7 @@ export function apply(ctx) {
 
   ctx.tools.register({
     name: "memory_save",
-    description: "把一条值得跨会话保留的信息保存进长期记忆库（比如用户偏好、重要事实、约定、项目背景、教训）。保存后会出现在后续每个会话的系统提示里，请写简洁、自包含的句子；完全重复或高度相似（仅差空白/标点、或一条包含另一条）的记忆不会重复保存。",
+    description: "把一条值得跨会话保留的信息保存进长期记忆库（比如用户偏好、重要事实、约定、项目背景、教训）。保存后会出现在后续每个会话的系统提示里，请写简洁、自包含的句子；完全重复或高度相似（仅差空白/标点、或一条包含另一条）的记忆不会重复保存；**写入前还会与现有记忆比对标题/标签/内容**，发现相似条目会返回警告——同一主题的更新请用 memory_update 或带 supersedes 重存，不要新开一条（2026-12-13 用户 m03826 规则）。**不要保存**：①密钥/令牌/密码等 secrets；②临态任务进度（那是 todo/计划的事）；③仓库或文件里已经记录的事实（先看再说）——这三类写进来只会让注入变脏。",
     parameters: {
       type: "object",
       properties: {
@@ -1605,6 +1649,9 @@ export function apply(ctx) {
         const preview = stored.length > 160 ? stored.slice(0, 160) + "…" : stored;
         return `已存在${dup.kind === "identical" ? "相同" : "相似"}记忆 ${dup.memory.id}，未重复保存。要改内容请用 memory_update：${preview}`;
       }
+      // 相似检测（2026-12-13 用户 m03826）：写入前对标题/标签/内容做比对，命中相似条目时在返回值里警告。
+      // 只警告不阻断——拒绝保存会让我为了绕过它干脆不存（栅栏令牌教训）；警告本身是「写入时执行」的证据。
+      const similars = findSimilar(db.memories, content, args?.tags);
       // 冲突提示：找关键词重叠较高、但内容不同的旧记忆，提醒用 supersedes 处理
       const tokens = new Set(content.toLowerCase().split(/[\s，。；、,.;:!?！？]+/).filter((t) => t.length >= 3));
       const overlaps = db.memories
@@ -1651,6 +1698,8 @@ export function apply(ctx) {
         tailParts.push(`已标记 ${superseded.length} 条旧记忆为废弃（不再注入）：${superseded.join(", ")}`);
       } else if (overlaps.length > 0) {
         tailParts.push(`⚠ 可能与下列旧记忆冲突（若新结论取代它们，请重存并带 supersedes）：${overlaps.map((x) => `${x.m.id}「${String(x.m.content).slice(0, 40)}…」`).join("；")}`);
+      } else if (similars.length > 0) {
+        tailParts.push(`⚠ 写入前比对发现相似记忆：${similars.map((x) => `${x.memory.id}「${String(x.memory.content).slice(0, 40)}…」（标题相似 ${x.titleJ.toFixed(2)} / 内容 ${x.contentJ.toFixed(2)} / 标签重叠 ${x.tagHit}）`).join("；")}。若这是同一主题的更新/补全，请改用 memory_update 或重存并带 supersedes，不要新开一条。`);
       }
       // 引用提醒（2026-12-03 加）：写到「用户说/你让我」这类声称却没带消息号时提醒。
       // 按 2026-11-29 用户 m05099 的判据「写了带原话的记忆就核一次」——这里只提醒不拒绝：

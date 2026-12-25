@@ -286,6 +286,19 @@ lab reconcile --md report.md     # 另存
 
 宁可漏报一行，也不能天天喊狼来了。
 
+### `lab see` —— 图片证据结构化（本地离线，0 元）
+
+```bash
+lab see 截图.png                # 按阅读顺序一行一条文本
+lab see 截图.png --json         # 完整 JSON：行/段落/阅读顺序/坐标/置信度
+lab see 截图.png --min-score 0.5 # 过滤低置信度的行
+```
+
+**和 `lab ocr` 的差别**：ocr 只把字抠出来；see 多给「结构」——行聚类成段落、段落排成阅读顺序（双栏能分开）、每块带坐标和置信度。判据：**要问「图里的内容是怎么组织的」用 see；只想抄字用 ocr**。
+
+**实现**：转发给 `see_run.py`（跑在 `tools/ocr-venv312`），底层 RapidOCR。单张 1373×3051 截图实测约 0.6 秒，25 个文本块 / 10 段单栏。
+
+
 ### `lab ocr` —— 图片转文字（本地离线，0 元）
 
 ```bash
@@ -310,32 +323,74 @@ lab ocr 截图.png --min-score 0.5  # 过滤低置信度的行
 
 **先试 ocr**：如果只是"把图里的字抠出来"，本地 0.6 秒就够，不必花云端的钱。
 
-### `lab i23d` —— 一张照片 → 带贴图的 3D 模型（腾讯混元 HY-3D）
+### `lab douyin` —— 抖音视频：取直链 / 下载（2026-12-13 建）
 
 ```bash
-lab i23d --image 便利店.jpg --out 便利店.glb                    # 默认 hy-3d-3.1，细但慢
-lab i23d --image 便利店.jpg --out 快.glb --model hy-3d-polygen-image   # 25 秒，但无贴图
-lab i23d --image 便利店.jpg --out 低模.glb --model hy-3d-express        # 低面数，带贴图
+lab douyin "https://www.douyin.com/video/6961737553342991651"   # 打印标题 + 直链
+lab douyin "<链接或分享文本>" --out 视频.mp4                     # 下载
+lab douyin "<链接>" --json                                       # 机器可读
+lab douyin "<链接>" --no-browser                                 # 只在已开的实例上操作
 ```
 
-**五个阶段**（脚本 `D:\work\tools\lab\i23d.py`，跑在 `D:\work\tools\i23d\.venv`）：
-1. 把图传到 `uguu.se` 拿公网 URL——**API 只收 URL，不收 base64**（`InvalidParameterValue.UrlIllegal`）；
-2. `POST /v1/api/3d/submit`（`model` + `image_url` + `num_of_faces`）→ 拿 job id；
-3. `POST /v1/api/3d/query` 轮询到 `completed`；
-4. 下载返回的 **`.zip`**（内含 `*.obj` + `texture_*.png` + `material.mtl`）；
-5. 解包后用 trimesh 转 GLB（含 `trimesh.util.allclose` 的 numpy 2.x 补丁）。
+**为什么不用 yt-dlp、不解析 HTML**：
+- yt-dlp 的 `DouyinIE` 走 `aweme/v1/web/aweme/detail/`，需要抖音的 `a_bogus` 签名，上游作者留了 TODO 没做（2026-12-13 复核最新 master，源码一字未变）。
+- 纯 HTTP 抓视频页拿到的是空壳：`<html><head><meta charset="UTF-8" /></head><body></body>` + `_$jsvmprt` 混淆 JS，`_ROUTER_DATA` / `RENDER_DATA` / `play_addr` / `aweme_detail` 全部 0 命中。
+- 可行路：真浏览器（douyin profile，Chrome，CDP 9333）打开页面 → 等 `<video>` → 读 `video.currentSrc` 就是 mp4 直链 → 带 UA/Referer 下载。
 
-**三个模型的真实差别（实测）**：
+**实测（2026-12-13）**：公开视频 2,367,752 B / 下载 0.3 s，Content-Type `video/mp4`；单次 2 MB 测速 4.59 MB/s。首次打开页面需等 5–10 s 加载。
 
-| model | 耗时 | 顶点 | 贴图 | 用在哪 |
-|---|---|---|---|---|
-| `hy-3d-3.1` | ~3 分钟 | 310,209 | ✅ 26 MB | **要成品** |
-| `hy-3d-polygen-image` | ~25 秒 | 4,526 | ❌ 纯白 | 只要几何体、后处理自己上色 |
-| `hy-3d-express` | ~1 分钟 | 30,978 | ✅ 12 MB | 网页/移动端要小体积 |
+**边界**：只支持公开视频页；图集（无 `<video>`）、直播、私密/朋友可见作品会明确报错；直链带签名、几分钟内有效；**短链 `v.douyin.com` 已实测**（2026-12-13，`https://v.douyin.com/AS0oX1_ij98/` 正常解析出真实视频页，1.42 MB / 0.3 s 下载完成）。
 
-**前提**：key 在 `~/.dsh\tokenhub-key-guangzhou.txt`（TokenHub 广州站，后付费已开）；默认并发 1，同时提交第二个会报 `RequestLimitExceeded.JobNumExceed`。
+**依赖**：`lab browser`（douyin profile）与 DSH runtime python，不装任何新包。
 
-**为什么不走 TripoSR**：本地 TripoSR 已实测判死——街景图出浮雕、正面图出纸片、等轴测图出"融化的馒头"。单图重建要的是"能看出两个面、背景干净的单物体照"，而 HY-3D 这类大模型对这种边界情况的鲁棒性高一个数量级。
+### `lab attach` —— 附件引用体检：删附件之前先跑（2026-12-14 建）
+
+```bash
+lab attach check                  # 被引用 / 现存 / 缺失 / 孤儿 四个数
+lab attach missing                # 只列被引用但文件已经没了的（含哪些会话在用）
+lab attach orphans --days 7       # 列无引用且超 7 天的可删候选（大小 + 合计 MB）
+```
+
+**为什么要它**：`~/.dsh/attachments/v1/objects/<sha256>` 的每个文件都被会话 jsonl 里的 `"attachmentId":"sha256:<hash>"` 引用。删图前不扫引用，删掉的就是某个会话正在用的图——那个会话再打开就报错。2026-12-14 我按 mtime 把 1479 张移进回收站，其中若干仍在被引用。
+
+**只认 `attachmentId`**：裸 sha256 会抓到 GitHub release 的 `"digest":"sha256:..."` 之类的文本，2026-12-14 实测误报 135 张「缺失」，实际一张没丢。
+
+**实现**：`tools/lab/attach.mjs`（`.zstd` 只有 node 能解，所以不是 py）；`lab attach` 是壳，转调 node。
+### `lab gopeed` —— 磁力/BT/ed2k 下载：按需起服务，一条命令建任务（2026-12-13 建）
+
+```bash
+lab gopeed start                          # 起服务（端口 9999，独立后台进程）
+lab gopeed status                         # 运行状态 + 任务数
+lab gopeed dl "<url|磁力链|ed2k>"         # 建下载任务（HTTP/HTTPS/BT/magnet/ed2k）
+lab gopeed tasks                          # 列任务（状态/进度/速度）
+lab gopeed stop                           # 停服务
+```
+
+**为什么不用 GUI**：Gopeed 官方 Flutter 桌面版（v2.0.0+5）在本机双击/管理员/命令行全部静默退出（exit 0、无窗口、无日志、无事件；已排除 Defender/MOTW/ACL），不可用。改用官方 **gopeed-web 包**（纯 Go 服务端，118 MB，无 GUI 依赖）：REST API `/api/v1/*` 与 MCP endpoint `/mcp` 都通。
+
+**能力边界**：HTTP/HTTPS/BitTorrent/Magnet/HLS/ed2k；速度取决于源（P2P 看做种，软件只负责连得上）。直连 `raw.githubusercontent.com` 会卡在 0%（网络原因），走 `ghfast.top` 镜像的任务立刻完成（2026-12-13 实测：LICENSE 任务 done）。
+
+**设计判断**：不接成 DSH 常驻 MCP 工具——DSH 启动不依赖一个手动起的外部服务；按需 `start`/`stop`，服务端以 DETACHED_PROCESS 独立跑，`lab` 只记录 pid 到 Gopeed-Web 目录下的 `gopeed.pid`。
+
+**依赖**：`E:\Gopeed-Web\gopeed-web-v2.0.0-windows-amd64\gopeed.exe`（118 MB，已装）+ `E:\Gopeed-Web\storage`（下载数据）；不装任何 Python 包。
+### `lab sculta` —— AI 原生 3D 建模引擎（纯 Rust 无头，2026-12-15 装）
+
+```bash
+lab sculta --version                              # 0.4.7
+lab sculta spec                                   # 485-token 语言参考（Params/Ops）
+lab sculta eval --strict --out x.glb --render x.png x.sculta   # 建模+导出+4视图PNG（5行→34ms）
+```
+
+**二进制**：`D:\work\tools\3d\sculta\sculta.exe`（4.7 MB）+ `sculta-mcp.exe`（4.7 MB，MCP server，暂未接）；来自 `wrong-nebula/sculta` v0.4.7 `sculta-windows-x86_64.zip`（GPL-3.0）；`lab sculta` 原样透传参数，不封装。
+
+**定位**：给 AI 的 B-Rep 参数化建模（布尔/语义选择器/clearance/section/导出 glb、stl、step、3mf、obj）；不是 Blender 替代品——没有渲染材质/灯光/动画/雕刻。细节见 `知识库/03-实测/Sculta-AI原生3D建模引擎-2026-12-15.md`。
+### 3D 生成走 `tools/hy3d/hy3d.py`（lab i23d 已退役 2026-12-12）
+
+混元 3.1 / polygen / express 三个模型 2027-01-04 停服；`lab i23d` 已连同本地 TripoSR 环境一起全清（约 6.8 GB）。
+
+现行路径：`python tools/hy3d/hy3d.py submit --image <图>` → 轮询 → 下载 `hy-3d-3.6` 的 GLB（实测 6 分 17 秒 / 45 额度 / 71.5 MB 带贴图）。
+
+细节见 `知识库/03-实测/Hy3D3.6-云端3D生成-2026-12-12.md`。本地 TripoSR 实测：能跑通（推理 1.65 秒）但出的是「两面碟子夹人头」、断腿椅子，**不可用于交付**，故整体退役。
 
 ### lab correction
 
@@ -380,7 +435,7 @@ lab correction stats      # 按标签统计
 | `asr` | **本地语音转文字**（sherpa-onnx + SenseVoice-Small，离线免费不联网）。喂音频或视频都行，非 wav 自动用 ffmpeg 转 16k 单声道。`--json` 出时长/耗时/RTF。**触发信号：拿到视频音频但没有文字——讲解类视频的信息主要在语音里**，抽帧 OCR 只能读到画面上的字（2026-11-29 实测：83 秒视频 34 帧 OCR 出 315 行大部分是重复标题；ASR 一遍出 478 字完整口播）。判据：**先问「有没有声音」——有就先 ASR，没有再抽帧 OCR**。实测 RTF 0.044（84 秒音频解码 3.7 秒）。模型在 `tools/asr/sensevoice/` |
 | `npmchart` | npm 包下载量折线图：**每日 + 累计双图**，输出自包含 HTML（纯 SVG，无外部依赖，鼠标悬停看单日数值）。默认三个自研插件，也可传任意包名。`--days N` 看最近 N 天、`--out` 指定输出路径。**触发信号：用户问「这几个包有多少人下」「下载量怎么样」——先出图，不要口头报数字。** 判据：**永远按天拉曲线，不用「总数 ÷ 天数」**（会把「两个发布日占 75%、其余 16 天是 0」抹成「每天 78 次」，那是假的） |
 
-> **漏报记账**：`lab pre` 查不到历史时，会追加一行到 `自进化/prior-art-misses.jsonl`（时间 + 任务词 + hits=0）。这本账是「该不该上向量检索」的参考答案——攒够样本才发现漏的原因是「词对不上」还是「换了说法」。事后发现某次其实记过，就在那条加 `"actually": true`。| `quoteaudit` | 审计记忆里写「用户原话：「X」」的地方：X 要能在原始消息里找到，找不到就报。`--days N` 限定会话范围（默认 60）、`--limit N` 列几条。**只查记忆、不查我的回复**——回复侧的真错是「用户说：…」后面不带引号的转述，正则抓不到（2026-11-29 实测）；记忆侧错了会污染之后每个会话，所以当哨兵。**什么时候跑（2026-11-29 用户 m05099 定）**：①写了带「用户原话」的记忆之后跑一次；②一周一次兜底。**不挂进 `lab wrap` 本体**——记忆是低频变化，wrap 是每次收尾都跑，8.7 秒换来的新信息接近零，而且用户认我编的话是 0 秒。但「摘掉」不等于「靠我记得」：`dsh-memory` v0.6.23 起，写入含「用户原话 / 你说过 / 你原话 / 用户说过 / 他原话」的记忆时会落标记 `~/.dsh/memory/quote-dirty`，`lab wrap` 第⑨项只读这个文件（O(1)）：没有就 OK，有就 WARN 提示跑一次本命令；**核干净（找不到原文 0 条）时本命令自动删标记，有找不到的就不删、让 wrap 继续提醒**。触发信号：「我是不是编了你说的话」「引用核对」「刚写了一条带原话的记忆」「wrap 报引用审计 WARN」 |
+> **漏报记账**：`lab pre` 的 `_prior_art_hits` 在**三源**（决策日志、知识库、架构文档）全 0 命中时，会追加一行到 `自进化/prior-art-misses.jsonl`（时间 + 任务词 + `hits: 0`——这是固定常量，只表示三源都没搜到，**不是记忆召回零命中**；记忆召回数看 `~/.dsh/recall.log` 同名任务那次的 hits）。这本账是「该不该上向量检索」的参考答案——攒够样本才发现漏的原因是「词对不上」还是「换了说法」。事后查明确实记过、只是三源没搜到，就在那条加 `"actually": true`。2026-12-21 起中文切词改为 2-gram（旧版连续汉字整段一词已废），`lab pre` 同时列全 top6 记忆（不再只印前 2 条）。| `quoteaudit` | 审计记忆里写「用户原话：「X」」的地方：X 要能在原始消息里找到，找不到就报。`--days N` 限定会话范围（默认 60）、`--limit N` 列几条。**只查记忆、不查我的回复**——回复侧的真错是「用户说：…」后面不带引号的转述，正则抓不到（2026-11-29 实测）；记忆侧错了会污染之后每个会话，所以当哨兵。**什么时候跑（2026-11-29 用户 m05099 定）**：①写了带「用户原话」的记忆之后跑一次；②一周一次兜底。**不挂进 `lab wrap` 本体**——记忆是低频变化，wrap 是每次收尾都跑，8.7 秒换来的新信息接近零，而且用户认我编的话是 0 秒。但「摘掉」不等于「靠我记得」：`dsh-memory` v0.6.23 起，写入含「用户原话 / 你说过 / 你原话 / 用户说过 / 他原话」的记忆时会落标记 `~/.dsh/memory/quote-dirty`，`lab wrap` 第⑨项只读这个文件（O(1)）：没有就 OK，有就 WARN 提示跑一次本命令；**核干净（找不到原文 0 条）时本命令自动删标记，有找不到的就不删、让 wrap 继续提醒**。触发信号：「我是不是编了你说的话」「引用核对」「刚写了一条带原话的记忆」「wrap 报引用审计 WARN」 |
 | `asset-snapshot` | 数每一类资产的文件数与体积，**两种比法**：①跟上次比（掉超 20% 或少了 20 个 → `[LOST]`）②跟文档声称的数量比（实际 < 声称 × 0.8 → `[GAP]`，**第一次跑就能抓到**）。`--update` 更新基线、`--json` 机器可读。**为什么有它（2026-11-29 真事故）**：维护流程的资产清单 11-26 就写了「表情包｜数量 + 索引一致性」，但「数量」那一栏从来没有命令去数——于是 `大肥鱼表情包\` 从 **715 张掉到 38 张（掉了 95%）**，流程一次没响，是我为了查另一件事顺手扫代码路径才发现的。教训：**判据写成没有主语的短语（「数量 + 一致性」）等于没写，必须带一条能直接敲的命令**。触发信号：「维护 / 盘点 / 整理资产」「某类东西好像少了」「搬家之后」「刚删过东西」 |
 | `tier` | **已知任务、想单独看档位和候选路线时** | 从任务描述里数规模、报档位，顺带推手边可能用得上的资产 |
 | `selfcheck` | 刚装/卸插件、刚给 lab 加子命令、刚改 profile、或隐约觉得"文档说的跟实际不一样" | 查文档里的子命令/路径/计数跟磁盘对不对得上 |
